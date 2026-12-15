@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Trailback</string>
+<key>CFBundleIdentifier</key><string>com.trailback.app</string>
+<key>CFBundleName</key><string>Trailback</string>
+<key>CFBundleDisplayName</key><string>Trailback</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSRemovableVolumesUsageDescription</key><string>외장 디스크에 둔 오프라인 지도와 장소 자료를 읽어 경로와 장소 이름을 찾는 데 씁니다.</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Trailback Library</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Owner</string>
+<key>LSItemContentTypes</key><array><string>com.trailback.library</string><string>com.journey.library</string></array>
+<key>LSTypeIsPackage</key><true/>
+</dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>com.trailback.library</string>
+<key>UTTypeDescription</key><string>Trailback Library</string>
+<key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>trailback</string></array></dict>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>com.trailback.trip</string>
+<key>UTTypeDescription</key><string>Trailback Trip</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>trailbacktrip</string></array></dict>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>com.trailback.itinerary-item</string>
+<key>UTTypeDescription</key><string>Trailback Itinerary Item</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+</dict></array>
+<key>UTImportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>com.journey.library</string>
+<key>UTTypeDescription</key><string>Trailback Library</string>
+<key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>journeylibrary</string></array></dict>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>com.journey.trip</string>
+<key>UTTypeDescription</key><string>Trailback Trip</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>journeytrip</string></array></dict>
+</dict></array>
+</dict></plist>

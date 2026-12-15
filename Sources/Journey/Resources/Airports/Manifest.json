@@ -1,0 +1,11 @@
+{
+  "source": "https://davidmegginson.github.io/ourairports-data/airports.csv",
+  "terms": "https://ourairports.com/data/",
+  "license": "Public Domain",
+  "retrieved": "2026-11-02",
+  "sourceSHA256": "e869f2a5c500aa0a5c74c680559c4e3ab7e65c7a442daa7c92b7f99fb51613ca",
+  "assetSHA256": "7bd7570f7771bf0795fba6e150d32f53d3b80abfc48772c14b99008320639802",
+  "records": 6146,
+  "bytes": 1133447,
+  "selection": "Large and medium airports plus scheduled-service small airports; current public catalog, no historical operation guarantee"
+}

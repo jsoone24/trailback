@@ -1,0 +1,17 @@
+{
+  "version": "2026f",
+  "indexSHA256": "65d8946d03176d3554e7290cbc9c23ad6decdf5320994a68685bd001631f32a6",
+  "indexBytes": 57945374,
+  "assetSHA256": "cabff60b7e49daee31199d2b968422cdc45c6963e79f690af6c0864d8479a0af",
+  "assetBytes": 26937022,
+  "source": "https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026f",
+  "sourceZipSHA256": "2cdc6dc42de9afb4655a2bc1ab20e45d543b1c8d4fc01d8ac5ff018781728406",
+  "license": "ODbL-1.0",
+  "licenseURL": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "attribution": "OpenStreetMap contributors / timezone-boundary-builder",
+  "generator": "script/build_timezone_index.py + script/compress_timezone_index.swift",
+  "geometry": "All vertices and holes retained at one microdegree; delta Int32 encoding; no vertex simplification",
+  "maximumRoundingDisplacementMeters": 0.08,
+  "boundaryUncertaintyMeters": 25,
+  "method": "all-polygon-vertices-microdegree-delta-v2"
+}

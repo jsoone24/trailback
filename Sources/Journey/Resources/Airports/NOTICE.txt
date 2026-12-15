@@ -1,0 +1,5 @@
+Airport positions and names from OurAirports.
+https://ourairports.com/data/
+Public Domain under publisher terms. No accuracy or fitness warranty.
+Proximity to an airport is a candidate location, not proof of airport access, boarding or a particular flight.
+Current catalog does not prove historical operation.
