@@ -4,7 +4,7 @@ import Foundation
 /// Where the place pack the app fetches from is hosted, and which pack it trusts.
 public enum HostedPlacePackHost {
     /// The address packs are hosted under is the road pack's: a place pack's files are
-    /// `<baseURL>/<packID>/places.dir`, `places.blk.NNN`, `names.<code>.dir` and `names.<code>.blk`.
+    /// `<baseURL>/pack-<packID>/places.dir`, `places.blk.NNN`, `names.<code>.dir` and `names.<code>.blk`.
     public static var baseURL: String { HostedRoadPackHost.baseURL }
     /// The pack the app trusts: the SHA-256 of its `places.dir`, as `export-place-pack` prints it. It is
     /// an id of its own, so places can be exported again without the roads. Empty while nothing is
@@ -162,20 +162,21 @@ public final class HostedPlacePackClient: @unchecked Sendable {
     public static let hosted: HostedPlacePackClient? = {
         guard let source = HostedPlacePackHost.source(roads: HostedRoadPackHost.launchStandIn, places: HostedPlacePackHost.launchStandIn),
               let root = HostedRoadPackCache.root(named: HostedPlacePackHost.folderName(standIn: source.standIn)) else { return nil }
-        return HostedPlacePackClient(baseURL: source.baseURL, packID: source.packID, cacheRoot: root)
+        return HostedPlacePackClient(baseURL: source.baseURL, packID: source.packID,
+                                     folder: source.standIn ? nil : HostedRoadPackHost.tagPrefix + source.packID, cacheRoot: root)
     }()
 
     /// Nil when there is nothing to fetch from: an empty or unusable address (only https is asked, and
     /// plain http of this Mac itself alone), or an id that is not a SHA-256 in lowercase hex. The quiet
     /// time after the host failed is shared with every other pack fetched from that host.
-    public convenience init?(baseURL: String, packID: String, cacheRoot: URL) {
-        self.init(baseURL: baseURL, packID: packID, cacheRoot: cacheRoot, configuration: HostedRoadPackTransport.configuration, sharesFailures: true)
+    public convenience init?(baseURL: String, packID: String, folder: String? = nil, cacheRoot: URL) {
+        self.init(baseURL: baseURL, packID: packID, folder: folder, cacheRoot: cacheRoot, configuration: HostedRoadPackTransport.configuration, sharesFailures: true)
     }
 
-    init?(baseURL: String, packID: String, cacheRoot: URL, configuration: URLSessionConfiguration, backOff: Duration = .seconds(300),
+    init?(baseURL: String, packID: String, folder: String? = nil, cacheRoot: URL, configuration: URLSessionConfiguration, backOff: Duration = .seconds(300),
           mostBytesAtOnce: Int = 8 << 20, sharesFailures: Bool = false,
           sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
-        guard let fetcher = HostedPackFetcher(baseURL: baseURL, packID: packID, cacheRoot: cacheRoot, directoryName: HostedPlacePack.directoryName,
+        guard let fetcher = HostedPackFetcher(baseURL: baseURL, packID: packID, folder: folder, cacheRoot: cacheRoot, directoryName: HostedPlacePack.directoryName,
                                               configuration: configuration, backOff: backOff, mostBytesAtOnce: mostBytesAtOnce,
                                               sharesFailures: sharesFailures, sleep: sleep) else { return nil }
         self.fetcher = fetcher

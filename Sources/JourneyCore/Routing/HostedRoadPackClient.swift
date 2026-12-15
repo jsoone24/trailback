@@ -4,7 +4,7 @@ import Foundation
 
 /// Where the road pack the app fetches from is hosted, and which pack it trusts.
 public enum HostedRoadPackHost {
-    /// The address packs are hosted under: a pack's files are `<baseURL>/<packID>/roads.dir`,
+    /// The address packs are hosted under: a pack's files are `<baseURL>/pack-<packID>/roads.dir`,
     /// `roads.idx` and `roads.blk.NNN` (on a host that serves a release's files under its tag, the
     /// address up to the tag, with the pack's id as the tag). Only https is asked. Empty while nothing
     /// is hosted: then there is no pack, nothing is asked of any host, and every calculation goes as it
@@ -13,6 +13,8 @@ public enum HostedRoadPackHost {
     /// The pack the app trusts: the SHA-256 of its `roads.dir`, as `export-road-pack` prints it. A
     /// directory a host sends is used only when it has this hash, and it lists the hash of every chunk of
     /// the other files, so nothing a host sends is used unchecked.
+    /// What goes before a hosted pack's id in its folder (a release tag that is a bare hash is refused).
+    public static let tagPrefix = "pack-"
     public static let packID = "da5e9bab3793ebd39791a2916aa6f93be74ae169736751ee1fd78b485675538f"
 
     /// A pack on this Mac itself that stands in for the hosted one during one launch, so the fetching can
@@ -569,21 +571,22 @@ public final class HostedRoadPackClient: @unchecked Sendable {
     public static let hosted: HostedRoadPackClient? = {
         guard let source = HostedRoadPackHost.source(standIn: HostedRoadPackHost.launchStandIn, other: HostedPlacePackHost.launchStandIn, hosted: HostedRoadPackHost.packID),
               let root = HostedRoadPackCache.root(named: HostedRoadPackCache.folderName(standIn: source.standIn)) else { return nil }
-        return HostedRoadPackClient(baseURL: source.baseURL, packID: source.packID, cacheRoot: root)
+        return HostedRoadPackClient(baseURL: source.baseURL, packID: source.packID,
+                                    folder: source.standIn ? nil : HostedRoadPackHost.tagPrefix + source.packID, cacheRoot: root)
     }()
 
     /// Nil when there is nothing to fetch from: an empty or unusable address (only https is asked, and
     /// plain http of this Mac itself alone), or an id that is not a SHA-256 in lowercase hex.
     /// The quiet time after the host failed is shared with every other pack fetched from that host
     /// (`HostedPackHostFailures`).
-    public convenience init?(baseURL: String, packID: String, cacheRoot: URL) {
-        self.init(baseURL: baseURL, packID: packID, cacheRoot: cacheRoot, configuration: HostedRoadPackTransport.configuration, sharesFailures: true)
+    public convenience init?(baseURL: String, packID: String, folder: String? = nil, cacheRoot: URL) {
+        self.init(baseURL: baseURL, packID: packID, folder: folder, cacheRoot: cacheRoot, configuration: HostedRoadPackTransport.configuration, sharesFailures: true)
     }
 
-    init?(baseURL: String, packID: String, cacheRoot: URL, configuration: URLSessionConfiguration, backOff: Duration = .seconds(300),
+    init?(baseURL: String, packID: String, folder: String? = nil, cacheRoot: URL, configuration: URLSessionConfiguration, backOff: Duration = .seconds(300),
           mostBytesAtOnce: Int = 8 << 20, sharesFailures: Bool = false,
           sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
-        guard let fetcher = HostedPackFetcher(baseURL: baseURL, packID: packID, cacheRoot: cacheRoot, directoryName: HostedRoadPack.directoryName,
+        guard let fetcher = HostedPackFetcher(baseURL: baseURL, packID: packID, folder: folder, cacheRoot: cacheRoot, directoryName: HostedRoadPack.directoryName,
                                               configuration: configuration, backOff: backOff, mostBytesAtOnce: mostBytesAtOnce,
                                               sharesFailures: sharesFailures, sleep: sleep) else { return nil }
         self.fetcher = fetcher

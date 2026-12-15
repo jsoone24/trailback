@@ -101,7 +101,7 @@ final class HostedPackFetcher: @unchecked Sendable {
     typealias Chunk = HostedRoadPackChunk
 
     let base: URL
-    let packID: String
+    let packID: String, folder: String
     let cache: HostedRoadPackCache
     /// How long nothing is asked of the host after it failed.
     let backOff: Duration
@@ -125,12 +125,14 @@ final class HostedPackFetcher: @unchecked Sendable {
     /// `directoryName` is the pack's directory file, as the host and the kept copy name it. With
     /// `sharesFailures` the quiet time after a failure is the host's, shared with every other fetcher
     /// of that host made so; without, this fetcher's own.
-    init?(baseURL: String, packID: String, cacheRoot: URL, directoryName: String, configuration: URLSessionConfiguration, backOff: Duration,
+    /// `folder` is where the host keeps the pack's files under the address: the id unless named (the
+    /// app's own pack is under a release tag, which may not be a bare hash).
+    init?(baseURL: String, packID: String, folder: String? = nil, cacheRoot: URL, directoryName: String, configuration: URLSessionConfiguration, backOff: Duration,
           mostBytesAtOnce: Int, sharesFailures: Bool, sleep: @escaping @Sendable (Double) async throws -> Void) {
         guard !baseURL.isEmpty, let base = URL(string: baseURL), base.host?.isEmpty == false,
               base.scheme?.lowercased() == "https" || (base.scheme?.lowercased() == "http" && HostedRoadPackHost.isOwnHost(base)),
               HostedRoadPackCache.isPackID(packID) else { return nil }
-        self.base = base; self.packID = packID
+        self.base = base; self.packID = packID; self.folder = folder ?? packID
         cache = HostedRoadPackCache(root: cacheRoot, packID: packID, directoryName: directoryName)
         self.backOff = backOff; self.mostBytesAtOnce = mostBytesAtOnce; self.sleep = sleep
         own = HostedPackHostFailures()
@@ -177,7 +179,7 @@ final class HostedPackFetcher: @unchecked Sendable {
 
     // MARK: Asking
 
-    private func url(_ name: String) -> URL { base.appendingPathComponent(packID).appendingPathComponent(name) }
+    private func url(_ name: String) -> URL { base.appendingPathComponent(folder).appendingPathComponent(name) }
 
     /// One request for bytes of the pack's file `name`, made again a few times when the host may answer
     /// the next time: a busy host (429 or 503) once, after the wait it names, at most `longestWait`; a
