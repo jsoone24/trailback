@@ -1159,7 +1159,7 @@ final class Database {
 
     // MARK: Packed road areas
 
-    /// The road cache's table of packed areas (`RoadAreaPacking`), made only by `packRoadCache`. A
+    /// The road cache's table of packed areas (`RoadAreaPacking`), made by a fetch or `packRoadCache`. A
     /// version that does not know it reads the areas it holds as not kept, as if the road cache had
     /// lost them, and 동선 계산 fetches them again.
     static let packedRoadTableSchema = "CREATE TABLE IF NOT EXISTS cache.network_packed (source_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, codec INTEGER NOT NULL, raw_size INTEGER NOT NULL, bytes BLOB NOT NULL)"

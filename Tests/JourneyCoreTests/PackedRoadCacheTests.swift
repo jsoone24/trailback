@@ -12,14 +12,41 @@ struct PackedRoadCacheTests {
         return "<osm>\(points)<way id='\(10_000_000 + offset)'>\(refs)<tag k='highway' v='residential'/></way></osm>"
     }
 
-    /// An area 동선 계산 fetched now: its bytes go straight into the road cache, raw.
+    /// An area 동선 계산 fetched by a version that kept fetches raw: fetched now, which keeps it packed,
+    /// then put back raw by hand, so a cache from before reads and packs as it did.
     static func fetched(_ library: LibrarySession, _ f: ArchiveFixture, nodes: Int, offset: Int) async throws -> (NetworkDataset, Data) {
+        let (set, bytes) = try await fetchedNow(library, f, nodes: nodes, offset: offset)
+        let db = try Database(url: f.library.appendingPathComponent("Archive.sqlite"), create: false)
+        if db.hasPackedRoads, let digest = try db.scalar("SELECT sha256 FROM cache.network_packed WHERE source_id=?", [.text(set.id.uuidString)]) {
+            try db.execute("INSERT INTO cache.network_bytes(source_id,sha256,bytes) VALUES(?,?,?)", [.text(set.id.uuidString), .text(digest), .data(bytes)])
+            try db.execute("DELETE FROM cache.network_packed WHERE source_id=?", [.text(set.id.uuidString)])
+            if try db.scalar("SELECT count(*) FROM cache.network_packed") == "0" { try db.execute("DROP TABLE cache.network_packed") }
+        }
+        return (set, bytes)
+    }
+
+    /// An area 동선 계산 fetches now.
+    static func fetchedNow(_ library: LibrarySession, _ f: ArchiveFixture, nodes: Int, offset: Int) async throws -> (NetworkDataset, Data) {
         let file = f.root.appendingPathComponent("\(LibrarySession.autoStreetsTitle) · \(offset),0,0.01,0.01.osm")
         let bytes = Data(xml(nodes: nodes, offset: offset).utf8)
         try bytes.write(to: file)
         let set = try await library.importNetwork(at: file, origin: .openStreetMap)
         try FileManager.default.removeItem(at: file)
         return (set, bytes)
+    }
+
+    @Test func aFetchIsKeptPackedWhenThatShrinksItAndReadsTheSame() async throws {
+        let f = try ArchiveFixture(); defer { f.clean() }
+        let library = try LibrarySession.create(at: f.library, title: "Packed")
+        let (set, bytes) = try await Self.fetchedNow(library, f, nodes: 2_000, offset: 0)
+        let db = try openDatabase(f)
+        #expect(db.hasPackedRoads)
+        #expect(try db.scalar("SELECT count(*) FROM cache.network_packed WHERE source_id=?", [.text(set.id.uuidString)]) == "1")
+        #expect(try db.scalar("SELECT count(*) FROM cache.network_bytes WHERE source_id=?", [.text(set.id.uuidString)]) == "0")
+        let stored = Int(try #require(try db.scalar("SELECT length(bytes) FROM cache.network_packed WHERE source_id=?", [.text(set.id.uuidString)]))) ?? 0
+        #expect(stored < bytes.count / 3)
+        #expect(try db.networkBytes(sourceID: set.id) == bytes)
+        #expect(try await library.rawNetwork(datasetID: set.id) == bytes)
     }
 
     /// Packs one cached area by hand, as the explicit action does for each.
@@ -286,7 +313,7 @@ struct PackedRoadCacheTests {
         try areaBytes.write(to: file)
         let dataset = try await sender.importNetwork(at: file, origin: .openStreetMap)
         let db = try openDatabase(f)
-        #expect(try db.rows("SELECT bytes FROM cache.network_bytes WHERE source_id=?", [.text(dataset.id.uuidString)]).first == areaBytes)
+        #expect(try db.networkBytes(sourceID: dataset.id) == areaBytes)
         let before = try await sender.proposeRoadRoute(tripID: tripID, movementID: movement.id, datasetID: dataset.id, mode: .walking)
         #expect(before.options.contains { !$0.path.nodeIDs.isEmpty })
 
@@ -297,7 +324,9 @@ struct PackedRoadCacheTests {
         let otherMovement = try #require(otherAnalysis.movements.first { $0.pointIDs.count == 2 })
         _ = try await sender.proposeRoadRoute(tripID: other.trip.id, movementID: otherMovement.id, datasetID: dataset.id, mode: .walking)
 
-        #expect(try await sender.packRoadCache().packedAreas == 1)
+        // The fetch kept it packed already; packing the cache leaves it so.
+        _ = try await sender.packRoadCache()
+        #expect(try db.scalar("SELECT count(*) FROM cache.network_packed WHERE source_id=?", [.text(dataset.id.uuidString)]) == "1")
         #expect(try db.rows("SELECT bytes FROM cache.network_bytes WHERE source_id=?", [.text(dataset.id.uuidString)]).isEmpty)
 
         // The same route is found again from the packed area, by a library opened afresh.

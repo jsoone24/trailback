@@ -376,11 +376,22 @@ extension LibrarySession {
         try Task.checkCancellation()
         // An area 동선 계산 fetched can be fetched again: its bytes go to the road cache, not the library.
         let cached = dataset.title.hasPrefix(Self.automaticNetworkPrefix) && database.prepareRoadCache()
+        // A fetched area is kept packed when packing makes it smaller and gives the same bytes back
+        // (`RoadAreaPacking`), so the road cache stays a fraction of the areas' size.
+        let packed = cached ? RoadAreaPacking.pack(data).flatMap {
+            RoadAreaPacking.unpack(codec: RoadAreaPacking.lzfse, rawSize: data.count, $0) == data ? $0 : nil
+        } : nil
         try database.execute("BEGIN IMMEDIATE")
         do {
             try database.insert(dataset, id: dataset.id, kind: "networkDataset")
-            try database.execute("INSERT INTO \(cached ? "cache.network_bytes" : "evidence_raw")(source_id,sha256,bytes) VALUES(?,?,?)",
-                [.text(dataset.id.uuidString), .text(digest), .data(data)])
+            if let packed {
+                try database.execute(Database.packedRoadTableSchema)
+                try database.execute("INSERT OR REPLACE INTO cache.network_packed(source_id,sha256,codec,raw_size,bytes) VALUES(?,?,\(RoadAreaPacking.lzfse),\(data.count),?)",
+                    [.text(dataset.id.uuidString), .text(digest), .data(packed)])
+            } else {
+                try database.execute("INSERT INTO \(cached ? "cache.network_bytes" : "evidence_raw")(source_id,sha256,bytes) VALUES(?,?,?)",
+                    [.text(dataset.id.uuidString), .text(digest), .data(data)])
+            }
             if cached { try database.markCurrentFormat() }
             try database.execute("COMMIT")
         } catch { try? database.execute("ROLLBACK"); throw error }

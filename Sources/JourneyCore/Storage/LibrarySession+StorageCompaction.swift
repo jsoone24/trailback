@@ -73,8 +73,8 @@ extension LibrarySession {
         }
     }
 
-    /// Packs the raw areas of the road cache (`RoadAreaPacking`), only when asked to; nothing in the app
-    /// does it on its own. Each area is packed only when its bytes still give the digest they were kept
+    /// Packs the raw areas of the road cache (`RoadAreaPacking`) that were kept before fetches were kept
+    /// packed, only when asked to. Each area is packed only when its bytes still give the digest they were kept
     /// under and unpack again to the same bytes; an area packing would not shrink stays raw. Areas move
     /// `roadAreasPerPack` at a time, each batch in one transaction, so a stop at any point leaves every
     /// area whole in one form or the other, and running it again packs only what is still raw. The

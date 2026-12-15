@@ -2,8 +2,8 @@ import Compression
 import Foundation
 
 /// The packed form of a fetched road area in the road cache (`network_packed`): the raw bytes
-/// compressed with LZFSE, beside their length and the digest of the raw bytes. Only the explicit
-/// `packRoadCache` writes it; every reader accepts both forms, and a new fetch is always kept raw.
+/// compressed with LZFSE, beside their length and the digest of the raw bytes. Both
+/// a new fetch (when packing shrinks it) and `packRoadCache` write it; every reader accepts both forms.
 enum RoadAreaPacking {
     /// `codec` 1: Apple's LZFSE.
     static let lzfse = 1
