@@ -2,7 +2,7 @@
 
 Trailback is a macOS app for looking back on a finished trip through its photos, on a map, by date and with your own notes. It never changes your original photos; it only refers to their folders, and all processing happens on this Mac.
 
-The app's interface is in English and Korean and follows your Mac's language setting. [한국어](README.ko.md)
+The app's interface is in English and Korean and follows your Mac's language setting. To use a different language for Trailback only, choose it in System Settings → General → Language & Region → Applications. [한국어](README.ko.md)
 
 ![A whole trip on one map: drives, flights as arcs, and the places with the most photos named](screenshots/trip-map.jpg)
 
