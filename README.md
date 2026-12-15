@@ -4,6 +4,14 @@ Trailback is a macOS app for looking back on a finished trip through its photos,
 
 The app's interface is in English and Korean and follows your Mac's language setting. [한국어](README.ko.md)
 
+## Download
+
+Download `Trailback-1.0.dmg` from the [latest release](https://github.com/jsoone24/trailback/releases/latest), open it and drag Trailback to Applications. It needs macOS 14 or later.
+
+Trailback is not signed with an Apple Developer ID or notarized, so the first time you open it macOS says it cannot verify the app. Click "Done", then open System Settings → Privacy & Security, scroll down to the message about Trailback and click "Open Anyway", and confirm. After that it opens normally.
+
+Why the warning: Apple only skips it for apps signed with a paid Apple Developer ID and checked by Apple (notarized), and this free project is not. The app does nothing hidden, and its full source is in this repository. Your photos, notes and capture times never leave your Mac. The only things it reaches over the network are Apple Maps (the map background, map search and book maps), this repository's releases on GitHub (small pieces of the road and place packs) and, only after you agree in a window, the OpenStreetMap public server. The optional local AI (Ollama) runs on your Mac itself. See Privacy below for the details.
+
 ## Build and run
 
 The app runs on macOS 14 or later. Building it needs Xcode 26 or later (the macOS 26 SDK, Swift 6). Checked with Xcode 27.3 and Swift 6.4.4.
@@ -15,7 +23,7 @@ swift test
 
 This builds and opens `dist/Trailback.app`. If Trailback is already running, quit it first. The code keeps its working name, Journey, for its Swift modules; the app itself is called Trailback.
 
-The build is only signed ad hoc on your own Mac. There is no Developer ID signing, notarization or prebuilt download, and macOS blocks an ad-hoc signed app copied to another Mac, so build Trailback from source on the Mac where you use it.
+A build made this way is signed ad hoc for your own Mac.
 
 ## How to use it
 

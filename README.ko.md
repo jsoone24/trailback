@@ -4,6 +4,14 @@
 
 화면은 Mac의 언어 설정에 따라 한국어나 영어로 보입니다. [English](README.md)
 
+## 내려받기
+
+[최신 릴리스](https://github.com/jsoone24/trailback/releases/latest)에서 `Trailback-1.0.dmg`를 받아 열고, Trailback을 응용 프로그램 폴더로 끌어다 놓으세요. macOS 14 이상에서 돌아갑니다.
+
+Trailback은 Apple Developer ID 서명·공증을 하지 않아서, 처음 열면 macOS가 앱을 확인할 수 없다고 막습니다. "완료"를 누른 뒤 시스템 설정 → 개인정보 보호 및 보안에서 아래쪽 Trailback 안내 옆의 "그래도 열기"를 누르고 확인하세요. 그다음부터는 그냥 열립니다.
+
+이 경고가 뜨는 까닭: Apple은 유료 Apple Developer ID로 서명하고 Apple의 검사(공증)를 받은 앱에만 경고를 생략하는데, 이 무료 프로젝트는 그렇게 하지 않았습니다. 앱은 숨겨진 일을 하지 않고, 소스 전체가 이 저장소에 있습니다. 사진·메모·촬영 시각은 Mac 밖으로 나가지 않습니다. 네트워크로 닿는 곳은 Apple 지도(지도 배경, 지도 검색, 책의 지도), GitHub의 이 저장소 릴리스(도로·장소 묶음의 작은 조각), 그리고 창에서 동의했을 때만 OpenStreetMap 공개 서버뿐입니다. 선택 기능인 로컬 AI(Ollama)는 Mac 안에서만 돕니다. 자세한 것은 아래 "개인정보"를 보세요.
+
 ## 빌드와 실행
 
 앱은 macOS 14 이상에서 돌아갑니다. 빌드에는 Xcode 26 이상(macOS 26 SDK, Swift 6)이 필요합니다. Xcode 27.3, Swift 6.4.4에서 확인했습니다.
@@ -15,7 +23,7 @@ swift test
 
 `dist/Trailback.app`이 만들어지고 실행됩니다. 이미 실행 중이면 먼저 종료하세요. 코드의 Swift 모듈은 작업 이름 Journey를 그대로 쓰고, 앱 이름은 Trailback입니다.
 
-이 Mac에서 로컬 ad-hoc 서명만 하며, Developer ID 서명·공증·미리 만든 앱 배포는 하지 않습니다. ad-hoc 서명 앱을 다른 Mac에 복사하면 macOS가 막으므로, 쓰려는 Mac에서 소스로 빌드하세요.
+이렇게 만든 앱은 그 Mac에서만 쓰는 ad-hoc 서명을 합니다.
 
 ## 쓰는 법
 
