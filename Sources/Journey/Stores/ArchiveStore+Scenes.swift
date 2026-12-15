@@ -56,6 +56,9 @@ extension ArchiveStore {
     /// one `visionModel()` resolved; without it each question resolves it again.
     nonisolated static func askModelIfStillOn(_ model: String? = nil) -> LocalAIAsker { LocalAIAsk.whileOn(.sceneReading, model: model) }
 
+    /// How often a reading that found Ollama not running asks again: one loopback request a minute.
+    static let ollamaRecheckSeconds = 60
+
     func startBackgroundSceneReading() {
         sceneReading?.cancel()
         staleSceneReading?.cancel()
@@ -75,15 +78,23 @@ extension ArchiveStore {
             // Guessed landmarks are only those of the analysis on screen.
             guard !ids.isEmpty || !workspace.isHistorical else { return }
             // gemma4:12b, or the model the owner picked in Settings. Nothing else is used silently.
-            let model: String
-            do { model = try await LocalPhotoPlaceJudge.visionModel() }
-            catch LocalPhotoPlaceJudge.JudgeError.noVisionModel {
-                // Said once there are scenes to read, not after every route search.
-                if !ids.isEmpty, self?.tripWorkspace?.revision.trip.id == tripID {
-                    self?.status = String(localized: "사진 장면은 읽지 않습니다 · 이 Mac에 \(String(describing: LocalPhotoPlaceJudge.defaultModel)) 모델이 없습니다. 설정에서 다른 모델을 고를 수 있습니다.")
+            var resolved: String?
+            while resolved == nil {
+                do { resolved = try await LocalPhotoPlaceJudge.visionModel() }
+                catch LocalPhotoPlaceJudge.JudgeError.noVisionModel {
+                    // Said once there are scenes to read, not after every route search.
+                    if !ids.isEmpty, self?.tripWorkspace?.revision.trip.id == tripID {
+                        self?.status = String(localized: "사진 장면은 읽지 않습니다 · 이 Mac에 \(String(describing: LocalPhotoPlaceJudge.defaultModel)) 모델이 없습니다. 설정에서 다른 모델을 고를 수 있습니다.")
+                    }
+                    return
+                } catch {
+                    // Ollama is not running on this Mac: look again in a minute, so reading starts by itself
+                    // once the owner opens it, for as long as reading stays on and this trip stays open.
+                    try? await Task.sleep(for: .seconds(Self.ollamaRecheckSeconds))
+                    guard !Task.isCancelled, self?.tripWorkspace?.revision.trip.id == tripID else { return }
                 }
-                return
-            } catch { return }   // Ollama is not running on this Mac
+            }
+            guard let model = resolved else { return }
             let days = self?.recallChronology?.days ?? []
             var places: OfflinePlaceStore?
             if !ids.isEmpty {
