@@ -4,6 +4,10 @@ Trailback is a macOS app for looking back on a finished trip through its photos,
 
 The app's interface is in English and Korean and follows your Mac's language setting. [한국어](README.ko.md)
 
+![A whole trip on one map: drives, flights as arcs, and the places with the most photos named](screenshots/trip-map.jpg)
+
+![One day: the drive between photo stops on the map, and that day's photos and moves in order beside it](screenshots/day-map.jpg)
+
 ## Download
 
 Download `Trailback-1.0.dmg` from the [latest release](https://github.com/jsoone24/trailback/releases/latest), open it and drag Trailback to Applications. It needs macOS 14 or later.

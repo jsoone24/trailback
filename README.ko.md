@@ -4,6 +4,10 @@
 
 화면은 Mac의 언어 설정에 따라 한국어나 영어로 보입니다. [English](README.md)
 
+![여행 전체를 한 지도에: 차로 달린 길, 비행은 호, 사진이 많은 곳은 이름으로](screenshots/trip-map.jpg)
+
+![하루: 사진을 찍은 곳 사이를 달린 길을 지도에, 그날 사진과 이동을 순서대로 옆에](screenshots/day-map.jpg)
+
 ## 내려받기
 
 [최신 릴리스](https://github.com/jsoone24/trailback/releases/latest)에서 `Trailback-1.0.dmg`를 받아 열고, Trailback을 응용 프로그램 폴더로 끌어다 놓으세요. macOS 14 이상에서 돌아갑니다.

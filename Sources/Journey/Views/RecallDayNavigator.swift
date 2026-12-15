@@ -31,6 +31,8 @@ struct RecallDayNavigator: View {
                                         dateLine(day)
                                         photoCount(day)
                                     }.frame(maxWidth: .infinity).padding(.vertical, 6)
+                                    // Clear of the day's colour bar, which would otherwise cover the first digit.
+                                    .padding(.leading, 6)
                                 }
                                 .id(day.id)
                             case .empty(let run):
@@ -46,7 +48,7 @@ struct RecallDayNavigator: View {
                 .onChange(of: selected.id, initial: true) { proxy.scrollTo(selected.id, anchor: .center) }
             }
         }
-        .frame(width: 90)
+        .frame(width: 96)
         .focusable().focused($hasFocus).focusEffectDisabled()
         .onKeyPress(.upArrow) { move(-1); return .handled }
         .onKeyPress(.downArrow) { move(1); return .handled }
@@ -123,13 +125,14 @@ struct RecallDayNavigator: View {
             if journalDays.contains(day.id) {
                 Circle().fill(Color.teal).frame(width: 5, height: 5).accessibilityHidden(true)
             }
-        }.font(ArchiveFont.caption).foregroundStyle(ArchiveTheme.supportingText).lineLimit(1)
+        }.font(ArchiveFont.caption).foregroundStyle(ArchiveTheme.supportingText).lineLimit(1).minimumScaleFactor(0.75)
     }
     /// "120장": the day's photo count, as words.
     @ViewBuilder private func photoCount(_ day: TripRecallDay) -> some View {
         if let count = photoCounts[day.id] {
             Text(count > 0 ? AppLanguage.photos(count.formatted()) : String(localized: "사진 없음"))
                 .font(ArchiveFont.caption).monospacedDigit().foregroundStyle(ArchiveTheme.supportingText).lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .accessibilityHidden(true)
         }
     }
