@@ -31,7 +31,11 @@ jobs:
       - name: Build
         run: swift build --disable-sandbox
       # Three at a time, one per core: with every test started at once the hosted machine stalls.
+      # The tests that ask Apple Vision are skipped here: on GitHub's virtual Macs a Vision request can
+      # wait forever, even alone. They run on a real Mac with `swift test`.
       - name: Test
         timeout-minutes: 30
-        run: swift test --disable-sandbox --experimental-maximum-parallelization-width 3
+        env:
+          VISION: "NativePhotoFeature|NativeOCR|SharedPhotoFeatureStore|SharedPhotoDetection|PlaceholderTime|PhotoSamePlace|RecallPhotoStaysLookalike|SamePlaceLibrary|LocalPhotoPlaceJudge"
+        run: swift test --disable-sandbox --experimental-maximum-parallelization-width 3 --skip "$VISION"
 
