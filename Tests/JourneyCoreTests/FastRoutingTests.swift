@@ -948,7 +948,8 @@ struct ParallelRouteFirstTests {
         let copy = f.root.appendingPathComponent("Copy.journeylibrary")
         try FileManager.default.copyItem(at: made.library, to: copy)
         func plainSummary(_ summary: RouteFirstRoadSummary?) -> RouteFirstRoadSummary? {
-            summary.map { var s = $0; s.matchSeconds = 0; s.prepareSeconds = 0; s.wallSeconds = 0; return s }
+            // Times, and which areas the session read before the read-ahead reached them, follow the machine's speed.
+            summary.map { var s = $0; s.matchSeconds = 0; s.prepareSeconds = 0; s.wallSeconds = 0; s.aheadSkipped = 0; return s }
         }
         let kept = try LibrarySession.open(at: made.library)
         let hops = try await kept.computeMovementRoads(tripID: made.tripID)
@@ -1028,7 +1029,8 @@ struct ParallelRouteFirstTests {
         await plain.useRoutingWorkers(1); await parallel.useRoutingWorkers(8)
         await parallel.useRoadAccessCache(at: trip.fixture.root.appendingPathComponent("RoadAccessCopy"))
         func plainSummary(_ summary: RouteFirstRoadSummary?) -> RouteFirstRoadSummary? {
-            summary.map { var s = $0; s.matchSeconds = 0; s.prepareSeconds = 0; s.wallSeconds = 0; return s }
+            // Times, and which areas the session read before the read-ahead reached them, follow the machine's speed.
+            summary.map { var s = $0; s.matchSeconds = 0; s.prepareSeconds = 0; s.wallSeconds = 0; s.aheadSkipped = 0; return s }
         }
         let one = plainSummary(try await plain.computeRouteFirstRoads(tripID: trip.tripID))
         let many = plainSummary(try await parallel.computeRouteFirstRoads(tripID: trip.tripID))
@@ -1109,7 +1111,8 @@ struct ParallelRouteFirstTests {
         await parallel.waitForQueuedMatchesAhead()
         await parallel.useRoadAccessCache(at: trip.fixture.root.appendingPathComponent("RoadAccessCopy"))
         func plainSummary(_ summary: RouteFirstRoadSummary?) -> RouteFirstRoadSummary? {
-            summary.map { var s = $0; s.matchSeconds = 0; s.prepareSeconds = 0; s.wallSeconds = 0; return s }
+            // Times, and which areas the session read before the read-ahead reached them, follow the machine's speed.
+            summary.map { var s = $0; s.matchSeconds = 0; s.prepareSeconds = 0; s.wallSeconds = 0; s.aheadSkipped = 0; return s }
         }
         let one = plainSummary(try await plain.computeRouteFirstRoads(tripID: trip.tripID))
         let many = plainSummary(try await parallel.computeRouteFirstRoads(tripID: trip.tripID))
