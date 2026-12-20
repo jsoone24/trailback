@@ -1,8 +1,8 @@
 # Trailback
 
-Trailback is a macOS app for looking back on a finished trip through its photos, on a map, by date and with your own notes. It never changes your original photos; it only refers to their folders, and all processing happens on this Mac.
+Choose a folder of travel photos and Trailback maps each day of your trip from the timestamps and locations. Click a stretch of the route to find it in your itinerary. You can correct the route and write journal entries between photos. Your original files stay where they are, unchanged.
 
-The app's interface is in English and Korean and follows your Mac's language setting. To use a different language for Trailback only, choose it in System Settings → General → Language & Region → Applications. [한국어](README.ko.md)
+[Download for Mac](#download) · [Create your first trip](#how-to-use-it) · [Privacy](#privacy) · [한국어](README.ko.md)
 
 ![A whole trip on one map: drives, flights as arcs, and the places with the most photos named](screenshots/trip-map.jpg)
 
@@ -10,44 +10,36 @@ The app's interface is in English and Korean and follows your Mac's language set
 
 ## Download
 
-Download `Trailback-1.0.dmg` from the [latest release](https://github.com/jsoone24/trailback/releases/latest), open it and drag Trailback to Applications. It needs macOS 14 or later.
+Requires macOS 14 or later. Download **`Trailback-1.0.dmg`** from the [1.0 release](https://github.com/jsoone24/trailback/releases/tag/v1.0). You can skip the road and place packs. By default, Trailback fetches the parts it needs as you use it.
 
-Trailback is not signed with an Apple Developer ID or notarized, so the first time you open it macOS says it cannot verify the app. Click "Done", then open System Settings → Privacy & Security, scroll down to the message about Trailback and click "Open Anyway", and confirm. After that it opens normally.
+1. Open the disk image and drag Trailback to Applications.
+2. Open Trailback from Applications. This release has no Apple Developer ID signature or notarization, so macOS may warn that it cannot verify the app.
+3. If you see the warning, click **Done**. Only proceed if you trust the source of the download. In **System Settings → Privacy & Security**, click **Open Anyway** next to Trailback and confirm.
 
-Why the warning: Apple only skips it for apps signed with a paid Apple Developer ID and checked by Apple (notarized), and this free project is not. The app does nothing hidden, and its full source is in this repository. Your photos, notes and capture times never leave your Mac. The only things it reaches over the network are Apple Maps (the map background, map search and book maps), this repository's releases on GitHub (small pieces of the road and place packs) and, only after you agree in a window, the OpenStreetMap public server. The optional local AI (Ollama) runs on your Mac itself. See Privacy below for the details.
-
-## Build and run
-
-The app runs on macOS 14 or later. Building it needs Xcode 26 or later (the macOS 26 SDK, Swift 6). Checked with Xcode 27.3 and Swift 6.4.4.
-
-```sh
-swift test
-./script/build_and_run.sh --release
-```
-
-This builds and opens `dist/Trailback.app`. If Trailback is already running, quit it first. The code keeps its working name, Journey, for its Swift modules; the app itself is called Trailback.
-
-A build made this way is signed ad hoc for your own Mac.
+Trailback follows your Mac’s language setting and supports English and Korean. To change the language for this app alone, go to **System Settings → General → Language & Region → Applications**.
 
 ## How to use it
 
-1. **Create a library**: File → New Library…. A library (`.trailback`) holds only photo information and previews. Libraries created before the rename (`.journeylibrary`) still open.
+1. **Create a library**: File → New Library…. The library (`.trailback`) stores metadata and previews. Keep the original photo folders. Libraries created before the rename (`.journeylibrary`) still open.
 2. **Add a photo folder**: "Add Photo Folder…" in the sidebar. Trailback reads JPEG, HEIC/HEIF, PNG, TIFF and camera RAW files that macOS can open (Canon CR2/CR3, Nikon NEF, Sony ARW, Fujifilm RAF, Olympus ORF, Panasonic RW2, Pentax PEF, DNG and others). Videos are not imported. When new photos appear in a folder, Control-click the folder and choose "Import New Photos".
-3. **Create a trip**: "New Trip…" in the sidebar. Trailback suggests dates and photos from photos that are not yet in any trip. If every photo is already in a trip, the new trip starts empty. A library can hold many trips; click in the sidebar to switch between them.
+3. **Create a trip**: "New Trip…" in the sidebar. Trailback suggests dates and photos based on the pictures you haven’t assigned to a trip yet. If every photo is already in a trip, the new trip starts empty. A library can hold many trips; click in the sidebar to switch between them.
 4. **View the maps**: the Trip Map and the Day Map. All lines are drawn thin and are told apart by three styles:
    - Solid: recorded location tracks and routes you confirmed or saved yourself
    - Short dashes: routes inferred from photo locations along roads; fast long-distance travel is drawn as a flight arc
    - Faint dashes: sections only connected because there is no evidence
-5. **Fix a leg**: In the itinerary on the right, each move row reads "time · from → to · distance". Click the travel-mode icon at its left to change the mode, or draw the route yourself with "Draw Route" in the Trip menu. Clicking a line on the Day Map takes you to its move row. Changes are saved at once and other legs stay as they are. For a new trip, click "Find Routes Again" in the toolbar once to draw routes along roads; after that, adding or fixing photos recalculates on its own. The status line tells you when you need to click it again. No offline map comes with the app: with the download setting on (the default), it fetches the pieces of the prebuilt road and place packs that the trip needs from the project's GitHub Releases (https://github.com/jsoone24/trailback/releases) without asking (see Privacy). If you turn the download setting off, legs are drawn as straight dashed lines between photos in time order unless you build an offline map yourself (see Known limitations).
+5. **Check the route.** Click **Find Routes Again** once for a new trip to trace the roads. Trailback recalculates when you add or correct photos. The status line tells you when to run it again manually.
+
+   Click a line on the Day Map to jump to the matching row in the itinerary. Each row shows the time, start, destination and distance. Use the icon on the left to change how you traveled, or choose **Trip → Draw Route** to draw the path yourself. Trailback saves the change immediately and leaves the other legs alone.
+
 6. **Write a journal entry**: Hover between rows of the itinerary and click the "Text" button that appears. Click a saved entry once to keep writing, and save with ⌘S (it also saves on its own when you pause). "Photo Options → Start New Group Here" on a photo puts the chosen photos in a group of their own.
 7. **Export a book**: "Make Book" in the toolbar (or "Make Book (PDF)…" in the Trip menu). Every day with photos becomes a chapter; choose "This Day Only" or "Whole Trip". For days with many photos, 40 photos are picked evenly across the day, and the last page holds that day's map and its map attribution.
 8. **Fix a photo's time or location**: In a photo's "Photo Options", choose "Change Time", "Move Location on Map", "Move in Itinerary" or "Remove from Trip". The original is never changed; only a record of the correction is kept.
 
 The actions under the "Edit Trip" button on the trip screen, and changing a photo's time, moving its location and removing it from the trip, are also in the **Trip** menu in the menu bar (Make Book ⇧⌘E). To move between dates, click the day strip and use ↑ and ↓. New Trip is also in the File menu (⌘N).
 
-## What the app assumes on its own
+## How Trailback estimates times and locations
 
-Every assumption is kept as a record you can undo, and your own corrections always take priority.
+You can undo estimates. Your edits always take priority.
 
 - **Photos with no time zone** (older phones and cameras): Trailback follows the time zone of the photo nearest in time from the same trip. If there is none, it uses the trip's time zone.
 - **Coordinates (0, 0)**: treated as having no location.
@@ -55,16 +47,31 @@ Every assumption is kept as a record you can undo, and your own corrections alwa
 
 ## Privacy
 
-- Your photos and notes never leave this Mac.
-- **Apple MapKit** is used only for the map background, for map search, and for the map pictures in a book. Map search uses Apple only on a trip that was approved for Apple in an earlier build (it sends the typed text and the visible map area); other trips search only the offline place data and the trip's own places. The book's map pictures ask Apple for the map tiles of each day's area. No photo, capture time, journal text or route coordinate list is sent for these.
-- **Routes** are calculated from OpenStreetMap data on this Mac. They are drawn in this order: recorded location track, saved road, flight arc, faint unconfirmed straight line. Trailback does not use Apple directions or any other directions service, and does not send your travel coordinates anywhere to find routes.
-- **Area names** on photo groups and day headers (neighborhood, district, city) are not asked of Apple. They come from OpenStreetMap place data on this Mac, or from the place pack described below, and are kept in the library. In Korean, names are picked in the order Korean, English, original; in English, English then original. A photo group shows the original name beside the chosen one when they differ. Names are never machine-translated; where there is no data or no name nearby, no area name is shown.
-- **OpenStreetMap data**: When finding routes, Trailback first takes the road, rail and ferry map for each area it needs from the offline map on this Mac and keeps it in the library. Areas missing from the offline map are downloaded only while "Download from the Internet When Missing from the Offline Map" is on in Settings (⌘,) (on by default). When it is off, nothing is downloaded and legs without map data are drawn as straight lines between photos in time order. The sources are:
-  - **Prebuilt road pack (static host)**: OpenStreetMap roads, railways and ferries for the whole world, prepared in advance. Without asking, including when it recalculates on its own, the app fetches only the parts a trip needs, in 64 KB pieces (HTTP range requests). It sends only which file and which piece it wants; no coordinates, photos, capture times, names or notes. Because one piece covers a small area, though, the server can learn roughly where you traveled and this Mac's IP address. A piece is used only when it matches the hash in the pack's index. If a piece cannot be fetched, the leg is drawn as a straight line between photos in time order, with no error window, and fetched again at the next calculation; a server that failed is not asked again for 5 minutes. The whole pack is about 25 GB but is never downloaded whole: the download is the pack index (about 7 MB, once) plus the pieces along the trip. Calculated against the worldwide pack, a one-week trip took 11–30 MB in a single city and 49–119 MB when driving about 1,500 km. Fetched pieces are kept in this Mac's cache folder (`~/Library/Caches/com.trailback.app/RoadPack`) up to 512 MB, oldest unused first out. The pack is hosted as a release of this repository (https://github.com/jsoone24/trailback/releases); the app trusts only the pack whose index hash is written in `HostedRoadPackClient.swift`.
-  - **Prebuilt place pack (static host)**: When there is no place and transit data on this Mac, the area names, landmarks and airports for photo groups are looked up in a place pack hosted beside the road pack. It follows the same setting and is fetched the same way without asking (64 KB pieces, HTTP range requests, hash check). It sends only the file name and piece position; the name files it asks for show which languages the app displays. The whole pack is about 985 MB with names in 34 languages; only the name files for the languages the app shows are fetched. With an earlier 413 MB version of the pack, a synthetic one-week trip around one city and its outskirts fetched 4.5 MB. Pieces are kept in the cache folder (`~/Library/Caches/com.trailback.app/PlacePack`) up to 128 MB. If a piece cannot be fetched, names already attached stay and it is fetched again at the next calculation. Train and bus line names and the place-search list are not in the pack; they need the place and transit data. It is hosted as a release of this repository beside the road pack.
-  - **OpenStreetMap public server (Overpass, overpass-api.de)**: Only for areas the road pack could not fill, and only after you agree in a confirmation window. With no offline map connected, that window appears when you click "Find Routes Again" ("No offline map is connected": "Send and Find Routes" or "Find Routes Without Sending") or choose Trip → "Download Maps…". Route finding does not ask this server when a pack is available, and recalculations the app starts on its own never send anything to it. The only thing sent is a latitude/longitude rectangle around the travel between photos, widened by a few hundred meters to 1.5 km; photos, capture times, names and notes are never sent. Because the rectangle is small, though, the server can learn roughly where you traveled.
+Trailback processes photos, capture times and journal entries on your Mac. Map requests can still reveal the area you visited.
 
-  Downloaded areas can be deleted in Settings under "Offline Map (OpenStreetMap)" → "Automatically Downloaded Areas", which also deletes the cached pieces. Map data © OpenStreetMap contributors, ODbL.
+| Service | When Trailback connects | What the service can learn |
+|---|---|---|
+| Apple Maps | Loading the map background or maps for a PDF | The area on screen or in the book. Trips approved for Apple search in an earlier version also send the search text and visible area. |
+| GitHub Releases | Fetching missing road and place data, automatically by default | Your IP address, file names and byte ranges. These can reveal the approximate area and display languages. |
+| OpenStreetMap public server (Overpass) | Only with your consent when the road pack lacks coverage | A latitude/longitude rectangle around the leg, expanded by a few hundred meters to 1.5 km |
+
+**To stop automatic downloads**, open Settings (⌘,) and turn off **Download from the Internet When Missing from the Offline Map**. The app ships without an offline map. Where data is missing, Trailback connects photo locations with straight lines in time order. Deleting areas under **Offline Map (OpenStreetMap) → Automatically Downloaded Areas** clears the cached pieces too.
+
+### Map and place data
+
+Trailback calculates routes locally. It draws recorded tracks first, followed by saved roads, flight arcs and faint unconfirmed lines. It never sends a list of route coordinates to a directions service. Trips without Apple search permission use only offline place data and places saved in the trip.
+
+Trailback first copies the areas it needs from your offline map into the library. For missing data it requests 64 KB ranges from [GitHub Releases](https://github.com/jsoone24/trailback/releases) and checks each piece against its hash. Automatic recalculations follow the same setting. Requests contain no photos, coordinates, capture times, names or notes.
+
+- **Roads.** The worldwide road, rail and ferry pack is about 25 GB. Trailback downloads the index once (about 7 MB), then just the pieces along your route. A week in one city used 11–30 MB in tests. Driving about 1,500 km used 49–119 MB. The index must match the hash in `HostedRoadPackClient.swift`. The cache at `~/Library/Caches/com.trailback.app/RoadPack` holds up to 512 MB and evicts the least recently used pieces first. If a download fails, Trailback draws a straight line without an error dialog and retries on the next calculation. It waits five minutes before contacting a failed server again.
+- **Places.** When local place and transit data is missing, Trailback looks up area names, landmarks and airports in the place pack. The full pack is about 985 MB and covers 34 languages. It downloads name files only for the languages you use. A simulated week in a city and its outskirts used 4.5 MB with the earlier 413 MB pack. The cache at `~/Library/Caches/com.trailback.app/PlacePack` holds up to 128 MB. If a download fails, existing names stay in place until the next attempt. Train and bus line names and the place search index require separate place and transit data.
+
+With no offline map connected, **Find Routes Again** or **Trip → Download Maps…** may ask whether to contact Overpass (`overpass-api.de`). Choose **Send and Find Routes** or **Find Routes Without Sending**. Automatic recalculations and routes covered by the road pack never contact Overpass. Map data © OpenStreetMap contributors, ODbL.
+
+### Area names and local AI
+
+Trailback saves area names for photo groups and day headings in the library. It looks them up in local OpenStreetMap data or the place pack without asking Apple or using machine translation. In Korean it tries Korean, English and then the local name. In English it tries English and then the local name. Photo groups also show the local name if it differs. If no nearby name is available, the label stays blank.
+
 - **Local AI (Ollama)**: Off on a new install. If this Mac has an image model such as Gemma and you turn it on under "AI on This Mac (Advanced)" in Settings (⌘,), then during "Find Routes Again" Trailback reads the scenes of the photos at both ends of a move (inside a train, an airport, a street and so on) to tell train travel from road travel. Turn on "Read Photos When Idle" in the toolbar to have the app read the remaining photos while it is idle. Trailback talks only to 127.0.0.1, and without a model it works without these judgments. No cloud AI is connected.
 
 ## Backup
@@ -96,6 +103,19 @@ What was left out of 1.0 and what comes next. Where code or stored data remains,
 - Arranging panels by dragging, collecting links and bookmarks
 - Trip planning
 - A Windows version (after Mac 1.0)
+
+## Build and run
+
+The app runs on macOS 14 or later. Building it needs Xcode 26 or later (the macOS 26 SDK, Swift 6). Checked with Xcode 27.3 and Swift 6.4.4.
+
+```sh
+swift test
+./script/build_and_run.sh --release
+```
+
+This builds and opens `dist/Trailback.app`. If Trailback is already running, quit it first. The code keeps its working name, Journey, for its Swift modules; the app itself is called Trailback.
+
+A build made this way is signed ad hoc for your own Mac.
 
 ## Development
 
