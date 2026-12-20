@@ -10,7 +10,7 @@ Choose a folder of travel photos and Trailback maps each day of your trip from t
 
 ## Download
 
-Requires macOS 14 or later. Download **`Trailback-1.0.dmg`** from the [1.0 release](https://github.com/jsoone24/trailback/releases/tag/v1.0). You can skip the road and place packs. By default, Trailback fetches the parts it needs as you use it.
+The **v1.0 DMG requires a Mac with Apple silicon and macOS 14 or later**. It won’t run on Intel Macs. Download **`Trailback-1.0.dmg`** from the [1.0 release](https://github.com/jsoone24/trailback/releases/tag/v1.0). You can skip the road and place packs. By default, Trailback fetches the parts it needs as you use it.
 
 1. Open the disk image and drag Trailback to Applications.
 2. Open Trailback from Applications. This release has no Apple Developer ID signature or notarization, so macOS may warn that it cannot verify the app.
@@ -106,7 +106,7 @@ What was left out of 1.0 and what comes next. Where code or stored data remains,
 
 ## Build and run
 
-The app runs on macOS 14 or later. Building it needs Xcode 26 or later (the macOS 26 SDK, Swift 6). Checked with Xcode 27.3 and Swift 6.4.4.
+The deployment target is macOS 14. Building it needs Xcode 26 or later (the macOS 26 SDK, Swift 6). Checked with Xcode 27.3 and Swift 6.4.4.
 
 ```sh
 swift test

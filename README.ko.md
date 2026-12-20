@@ -10,7 +10,7 @@
 
 ## 내려받기
 
-macOS 14 이상에서 사용할 수 있습니다. [1.0 릴리스](https://github.com/jsoone24/trailback/releases/tag/v1.0)에서 **`Trailback-1.0.dmg`**만 받으세요. 도로와 장소 데이터는 기본 설정에서 필요한 부분만 자동으로 받습니다.
+**v1.0 DMG는 macOS 14 이상을 실행하는 Apple Silicon Mac 전용입니다.** Intel Mac에서는 실행되지 않습니다. [1.0 릴리스](https://github.com/jsoone24/trailback/releases/tag/v1.0)에서 **`Trailback-1.0.dmg`**만 받으세요. 도로와 장소 데이터는 기본 설정에서 필요한 부분만 자동으로 받습니다.
 
 1. DMG를 열고 Trailback을 응용 프로그램 폴더로 옮깁니다.
 2. 응용 프로그램 폴더에서 Trailback을 엽니다. 이 버전은 Apple Developer ID 서명과 공증을 받지 않아 macOS가 앱을 확인할 수 없다는 경고를 표시할 수 있습니다.
@@ -106,7 +106,7 @@ macOS 14 이상에서 사용할 수 있습니다. [1.0 릴리스](https://github
 
 ## 빌드와 실행
 
-앱은 macOS 14 이상에서 돌아갑니다. 빌드에는 Xcode 26 이상(macOS 26 SDK, Swift 6)이 필요합니다. Xcode 27.3, Swift 6.4.4에서 확인했습니다.
+최소 배포 대상은 macOS 14입니다. 빌드에는 Xcode 26 이상(macOS 26 SDK, Swift 6)이 필요합니다. Xcode 27.3, Swift 6.4.4에서 확인했습니다.
 
 ```sh
 swift test
