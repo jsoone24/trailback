@@ -77,8 +77,7 @@ enum RecallStageText {
     /// to or from the flight, not to an unconfirmed place. Nil for any other group, including one with an
     /// embedded position, one with a photo on the ground, and one with no episode.
     static func inTheAirTitle(episode: RecallPhotoEpisode.Kind?, photoIDs: [UUID], onFlightPath: Set<UUID>) -> String? {
-        guard episode == .unlocated, !photoIDs.isEmpty, photoIDs.allSatisfy(onFlightPath.contains) else { return nil }
-        return String(localized: "비행 중")
+        RecallReadingRows.inTheAirTitle(episode: episode, photoIDs: photoIDs, onFlightPath: onFlightPath)
     }
 
     /// Whether a day's map opens on the whole day rather than on its largest cluster of places: when the
@@ -94,26 +93,9 @@ enum RecallStageText {
     }
 }
 
-extension RecallMapLayer {
-    /// The mode a stored line stands for, as the map's marks read it; nil for a recorded track.
-    var travelMode: TravelMode? {
-        if let manual = manualMode { return manual }
-        if let road = roadMode { return road == .walking ? .walking : road == .cycling ? .cycling : .road }
-        guard let raw = transportMode else { return nil }
-        if raw == "flight" { return .flight }
-        if let mode = TravelMode(rawValue: raw) { return mode }
-        switch TransitMode(rawValue: raw) {
-        case .ferry: return .ferry
-        case .bus, .trolleybus: return .road
-        case .unknown, nil: return nil
-        default: return .rail
-        }
-    }
-}
-
 /// The map legend's three lines, also drawn beside each move in the itinerary: what the move rests on.
-enum RecallHopLook {
-    case observed, inferred, unknown
+/// The cases live in the core (`RecallHopLook`); how they are drawn lives here.
+extension RecallHopLook {
     var stroke: StrokeStyle {
         switch self {
         case .observed: RecallMapStyle.confirmed(selected: false)

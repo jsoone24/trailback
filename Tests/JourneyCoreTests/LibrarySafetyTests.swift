@@ -211,6 +211,23 @@ struct LibrarySafetyTests {
         try Database(url: archive, create: false).execute("PRAGMA user_version=\(Database.currentFormat)")
         #expect(try Database(url: archive, create: false, checkingBehind: true).checksBehind)
 
+        // What opening a trip measures for its next opening waits for a held check without holding the session, and is saved after it.
+        let held = try await LibrarySession.openWithSnapshotUnconfirmed(at: f.library, holdCheck: true)
+        let street = RecallStreetDistances(tripID: UUID(), analysisID: UUID(), areasKey: "areas", movements: ["move": [12, nil]])
+        let started = Date()
+        await held.session.keepStreetDistances(street)
+        #expect(Date().timeIntervalSince(started) < Database.holdCheckSeconds / 2)
+        func kept() throws -> [RecallStreetDistances] {
+            try Database(url: archive, create: false, readOnly: true)
+                .entities(LibrarySession.streetDistancesKind, tripID: street.tripID, as: RecallStreetDistances.self)
+        }
+        #expect(try kept().isEmpty)
+        await held.session.releaseCheck()
+        let check = try #require(held.check)
+        #expect(await Task.detached { check() }.value)
+        await held.session.keepHeldStreetDistances()
+        #expect(try kept() == [street])
+
         let serial = try await LibrarySession.open(at: f.library).snapshot()
         let behind = try await LibrarySession.openWithSnapshot(at: f.library)
         #expect(behind.snapshot.photos == serial.photos && behind.snapshot.photos.count == 2)

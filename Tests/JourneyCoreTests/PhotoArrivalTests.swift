@@ -64,9 +64,13 @@ struct PhotoArrivalTests {
         try FileManager.default.createSymbolicLink(at: fixture.source.appendingPathComponent("linked.jpg"), withDestinationURL: outside)
         _ = try fixture.photo(".hidden.jpg")
         _ = try fixture.photo(".hidden/photo.jpg")
+        #if canImport(Darwin)
         var hidden = try fixture.photo("finder-hidden.jpg")
         var values = URLResourceValues(); values.isHidden = true; try hidden.setResourceValues(values)
         #expect(try hidden.resourceValues(forKeys: [.isHiddenKey]).isHidden == true)
+        #else
+        // No Finder hidden flag off macOS; a missing file stands in for it and fails like one.
+        #endif
         _ = try fixture.photo("Example.app/Contents/Resources/photo.jpg")
         #expect(try fixture.source.appendingPathComponent("Example.app").resourceValues(forKeys: [.isPackageKey]).isPackage == true)
         _ = try fixture.photo("Nested.journeylibrary/cache.jpg")

@@ -1,7 +1,9 @@
 #if os(macOS)
 import Testing
 import Foundation
+#if canImport(CoreServices)
 import CoreServices
+#endif
 @testable import JourneyCore
 
 @Suite(.serialized)

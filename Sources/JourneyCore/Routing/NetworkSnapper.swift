@@ -262,7 +262,7 @@ public enum NetworkSnapper {
             // Constrained indexes must never be reattached without their exclusions.
             uncertainWalkingRings = mode == .walking && areas.isEmpty
                 ? Set(network.ways.lazy.filter { PedestrianRoadProfile.uncertainRing($0.tags) }.map(\.id)) : []
-            let tooLarge = LibraryError.temporal("Choose a smaller network extract for local matching.")
+            let tooLarge = LibraryError.temporal(String(localized: "도로 자료가 너무 커서 한 번에 맞추지 못했습니다. 더 작은 범위로 나누어 주세요."))
             /// The segments of the ways in `range`, in way order: those the mode may use between two nodes it may pass.
             func cut(_ range: Range<Int>, limit: Int) throws -> [SnapSegment] {
                 var segments: [SnapSegment] = []

@@ -2,25 +2,8 @@ import Foundation
 import JourneyCore
 
 extension ArchiveStore {
-    /// What the photo list is narrowed to now, as plain values, so photos can be tested off the main thread.
-    struct PhotoScope {
-        let importSelection: Set<UUID>?
-        let navigation: String?
-        let dateMode: PhotoDateMode
-        let calendarDayKey: String?
-        let display: PhotoCaptureDisplayIndex
-
-        func contains(_ photo: PhotoRecord) -> Bool {
-            if let importSelection, !importSelection.contains(photo.id) { return false }
-            if navigation == "all", dateMode != .all {
-                let key = display.value(for:photo.id)?.dayKey ?? "undated"
-                return dateMode == .month ? key.hasPrefix(String((calendarDayKey ?? "").prefix(7))) && key != "undated" : key == calendarDayKey
-            }
-            if let navigation, navigation.hasPrefix("day:") { return (display.value(for:photo.id)?.dayKey ?? "undated") == String(navigation.dropFirst(4)) }
-            if let navigation, navigation.hasPrefix("source:") { return photo.sourceID.uuidString == String(navigation.dropFirst(7)) }
-            return true
-        }
-    }
+    /// What the photo list is narrowed to now (`PhotoBrowsing.Scope`, the core's).
+    typealias PhotoScope = PhotoBrowsing.Scope
 
     var photoScope: PhotoScope {
         PhotoScope(importSelection: importSelection, navigation: navigation, dateMode: photoDateMode,

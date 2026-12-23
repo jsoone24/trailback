@@ -126,14 +126,8 @@ extension ArchiveStore {
     /// The owner placements that stand photos at the block's place. A name the owner gave a photo stays
     /// with it at its new place; the map place it named, at another position, does not.
     private func blockPlaces(_ targets: [(UUID, GeoCoordinate)]) -> [UUID: PhotoPlaceSetting] {
-        var places: [UUID: PhotoPlaceSetting] = [:]
-        for (id, coordinate) in targets {
-            let name = pendingPlaceSetting(for: id)?.anchor?.placeName ?? ""
-            guard let anchor = try? ManualPhotoAnchor(placeName: name, coordinate: coordinate, radiusMeters: nil,
-                reason: LibrarySession.BlockPlacement.reason, originalSHA256: photo(id)?.contentDigest) else { continue }
-            places[id] = PhotoPlaceSetting(anchor: anchor)
-        }
-        return places
+        // The core's rule (`BlockPlace.settings`).
+        BlockPlace.settings(targets, current: { self.pendingPlaceSetting(for: $0) }, digest: { self.photo($0)?.contentDigest })
     }
 
     /// A question that writes nothing until it is answered goes with the edit it is about: undoing that
@@ -154,30 +148,8 @@ extension ArchiveStore {
     /// to move. A photo set aside as unreachable stands nowhere.
     func blockPlacePhotos(_ ids: [UUID]) -> [BlockPlace.Photo] {
         guard let workspace = tripWorkspace else { return [] }
-        let wanted = Set(ids)
-        var moments: [UUID: TripPhotoMoment] = [:], readings: [UUID: TrackObservation] = [:]
-        for moment in workspace.photos where wanted.contains(moment.id) { moments[moment.id] = moment }
-        // As the map reads them (`recallPhotoStays`): a photo's first reading of the trip's.
-        for observation in workspace.observations where observation.origin != .timelineDerived && !observation.coordinate.isNullIsland {
-            if let photo = observation.recallPhotoID, wanted.contains(photo), readings[photo] == nil { readings[photo] = observation }
-        }
-        let temporal = snapshot?.temporal
-        return ids.compactMap { id in
-            guard let moment = moments[id] else { return nil }
-            let reading = readings[id]
-            let choice = photoPlacementChoices[id]
-            let owner = moment.locationBasis == .humanAnchor || moment.locationBasis == .reviewedEstimate
-                || choice == .recorded || choice == .confirmed
-                || reading?.origin == .humanPhotoPlace || reading?.origin == .reviewedPhotoLocation
-            let named = temporal?.locationRevision(for: id)?.placeAssociationOnly == true
-            // Before the trip's route is first worked out there are no readings: a photo's own GPS stands in.
-            let embedded = workspace.observations.isEmpty && moment.locationBasis == .embedded ? moment.coordinate : nil
-            let sample = reading.map {
-                RecallPhotoStays.Sample(id: $0.id, time: $0.timestamp, coordinate: $0.coordinate, accuracyMeters: $0.accuracyMeters, reader: $0.segmentID)
-            } ?? embedded.map { RecallPhotoStays.Sample(id: id, time: moment.time ?? .distantPast, coordinate: $0, accuracyMeters: nil, reader: "") }
-            let kind: BlockPlace.Photo.Kind = owner ? .owner : named ? .named : reading?.origin == .photoGPS || embedded != nil ? .gps : .estimate
-            let shown = reading?.coordinate ?? (impossiblePhotoIDs.contains(id) ? nil : photoEstimates[id] ?? moment.coordinate)
-            return .init(id: id, time: moment.time, coordinate: shown, kind: kind, reading: sample)
-        }
+        // The core's rule (`BlockPlace.photos`).
+        return BlockPlace.photos(ids, workspace: workspace, choices: photoPlacementChoices, temporal: snapshot?.temporal,
+                                 estimates: photoEstimates, impossible: impossiblePhotoIDs)
     }
 }

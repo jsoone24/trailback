@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows) && canImport(CVolumeID)
+import CVolumeID
+#endif
 
 extension LibrarySession {
     public func reference(folder: URL, minimumAge: TimeInterval = 15, progress: (@Sendable (PhotoImportProgress) async -> Void)? = nil) async throws -> ImportReport {
@@ -8,13 +11,13 @@ extension LibrarySession {
     /// `reference`, with the time a file's age is counted from given by the caller: the app reads the
     /// clock at each file, a test gives one fixed moment so a slow machine cannot change which files count as young.
     func reference(folder: URL, minimumAge: TimeInterval, progress: (@Sendable (PhotoImportProgress) async -> Void)?, now: @escaping @Sendable () -> Date) async throws -> ImportReport {
-        let canonical = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let canonical = Self.usableFolder(folder)
         let access = ScopedAccess(canonical)
         defer { withExtendedLifetime(access) {} }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: canonical.path, isDirectory: &isDirectory), isDirectory.boolValue,
               FileManager.default.isReadableFile(atPath: canonical.path) else { throw LibraryError.unavailable(canonical.path) }
-        guard !canonical.path.hasPrefix(url.path + "/"), canonical != url else { throw LibraryError.unsafePath(String(localized: "보관함 폴더나 그 안의 폴더는 사진 폴더로 등록할 수 없습니다.")) }
+        guard !SafePath.isSameOrInside(canonical, of: url) else { throw LibraryError.unsafePath(String(localized: "보관함 폴더나 그 안의 폴더는 사진 폴더로 등록할 수 없습니다.")) }
         let volume = ScopedAccess.volumeID(canonical)
         let existingSources = try database.sources()
         // Resolved bookmarks prevent duplicate sources when a folder is renamed.
@@ -42,6 +45,73 @@ extension LibrarySession {
         return try await scan(source: source, root: canonical, minimumAge: minimumAge, progress: progress, now: now)
     }
 
+    /// The folder as the library keeps it: symlinks resolved. Where resolving gives a path that cannot be read again (on Windows a
+    /// network share `\\host\share\…`, a drive's root), the folder as it was given stands: the first spelling that opens wins.
+    static func usableFolder(_ folder: URL) -> URL {
+        let spellings = [folder.standardizedFileURL.resolvingSymlinksInPath(), folder.standardizedFileURL, folder]
+        for spelling in spellings {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: spelling.path, isDirectory: &isDirectory), isDirectory.boolValue,
+               FileManager.default.isReadableFile(atPath: spelling.path) { return spelling }
+        }
+        return spellings[0]
+    }
+
+    #if os(Windows)
+    static func walkShare(_ root: URL, candidates: inout [URL], files: inout Int, unsupported: inout Int) {
+        var pending = [root]
+        let manager = FileManager.default
+        while let folder = pending.popLast() {
+            let native = folder.path.replacingOccurrences(of: "/", with: "\\")
+            guard let names = try? manager.contentsOfDirectory(atPath: native) else { continue }
+            for name in names.sorted() where !name.hasPrefix(".") && !AppIdentity.isLibraryName(name) {
+                let child = folder.appendingPathComponent(name)
+                var isDirectory: ObjCBool = false
+                guard manager.fileExists(atPath: child.path.replacingOccurrences(of: "/", with: "\\"), isDirectory: &isDirectory) else { continue }
+                if isDirectory.boolValue { pending.append(child); continue }
+                files += 1
+                if PhotoDecoder.supportedExtensions.contains(child.pathExtension.lowercased()) { candidates.append(child) } else { unsupported += 1 }
+            }
+        }
+    }
+    #endif
+
+    /// Whether a scanned item is a plain file. Where the system gives no answer for it (a network share on Windows), the file's own
+    /// existence and kind decide.
+    /// Whether a scanned entry is a plain file or a link. On Linux one lstat answers both; Foundation's resource values
+    /// make several system calls, with lookups of the owner's name, for each of a folder's thousands of files.
+    struct FileKind { var isRegularFile: Bool?; var isSymbolicLink: Bool? }
+    static func fileKind(_ candidate: URL) -> FileKind? {
+        #if os(Linux)
+        var info = stat()
+        if lstat(candidate.path, &info) == 0 {
+            return FileKind(isRegularFile: (info.st_mode & S_IFMT) == S_IFREG, isSymbolicLink: (info.st_mode & S_IFMT) == S_IFLNK)
+        }
+        #endif
+        #if os(Windows) && canImport(CVolumeID)
+        // One attribute read without opening the file: Foundation's resource values open every file, and each open is scanned by Defender.
+        // A reparse point (link or cloud placeholder) still goes the long way.
+        let attributes = cvolumeid_file_attributes(candidate.path.replacingOccurrences(of: "/", with: "\\"))
+        if attributes >= 0, attributes & 0x400 == 0 {
+            return FileKind(isRegularFile: attributes & 0x10 == 0, isSymbolicLink: false)
+        }
+        #endif
+        guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return nil }
+        return FileKind(isRegularFile: values.isRegularFile, isSymbolicLink: values.isSymbolicLink)
+    }
+
+    static func isRegularFile(_ candidate: URL, values: FileKind?) -> Bool {
+        if let regular = values?.isRegularFile { return regular }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
+
+    /// `TRAILBACK_TRACE_SCAN=1` writes what a folder scan found to standard error (for a folder that shows no photos).
+    static func traceScan(_ message: @autoclosure () -> String) {
+        guard ProcessInfo.processInfo.environment["TRAILBACK_TRACE_SCAN"] != nil else { return }
+        FileHandle.standardError.write(Data((message() + "\n").utf8))
+    }
+
     public func rescan(sourceID: UUID, minimumAge: TimeInterval = 15, progress: (@Sendable (PhotoImportProgress) async -> Void)? = nil) async throws -> ImportReport {
         guard let source = try database.sources().first(where: { $0.id == sourceID }),
               let access = try resolve(source) else { throw LibraryError.unavailable(String(localized: "등록된 사진 폴더")) }
@@ -52,6 +122,13 @@ extension LibrarySession {
     func scan(source: SourceRecord, root: URL, minimumAge: TimeInterval, progress: (@Sendable (PhotoImportProgress) async -> Void)?, approvedRoot: URL? = nil, work: PhotoArrivalWork? = nil, accessValidation: PhotoArrivalAccessValidation? = nil, width: Int = RoutingTuning.workers, now: @escaping @Sendable () -> Date = { Date() }) async throws -> ImportReport {
         var report = ImportReport()
         var enumerationErrors: [String] = []
+        #if os(Linux)
+        let unreadable = UnreadableNames.count(under: root)
+        if unreadable > 0 {
+            report.issue(String(localized: "이름이 UTF-8 글자가 아니어서 읽지 못한 파일이나 폴더가 \(unreadable)개 있습니다. 이름을 고친 뒤 다시 확인하세요."))
+        }
+        #endif
+        let scanBegan = Date()
         await progress?(.discovering(files: 0, photos: 0))
         try Task.checkCancellation()
         try accessValidation?.validate()
@@ -61,13 +138,19 @@ extension LibrarySession {
             enumerationErrors = split.errors
             await progress?(.discovering(files: split.files, photos: split.candidates.count))
             try Task.checkCancellation()
-            report.failed += enumerationErrors.count
-            report.requiresRescan = !enumerationErrors.isEmpty
+            let realErrors = enumerationErrors.filter { !WindowsFileGuard.isUnopenableIssue($0) }
+            report.failed += realErrors.count
+            report.unsupported += enumerationErrors.count - realErrors.count
+            report.requiresRescan = !realErrors.isEmpty
             enumerationErrors.forEach { report.issue($0) }
-            return try await ingestPhotos(source: source, root: root, candidates: split.candidates, minimumAge: minimumAge, initialReport: report, progress: progress, approvedRoot: approvedRoot, work: work, accessValidation: accessValidation, now: now)
+            let discovered = Date()
+            Self.traceScan("walk by folders: \(split.files) files in \(String(format: "%.2f", discovered.timeIntervalSince(scanBegan))) s")
+            let result = try await ingestPhotos(source: source, root: root, candidates: split.candidates, minimumAge: minimumAge, initialReport: report, progress: progress, approvedRoot: approvedRoot, work: work, accessValidation: accessValidation, now: now)
+            Self.traceScan("ingest: \(String(format: "%.2f", Date().timeIntervalSince(discovered))) s")
+            return result
         }
         guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
-            enumerationErrors.append("\(url.lastPathComponent): \(OwnerErrorText(error).message)")
+            enumerationErrors.append(WindowsFileGuard.walkIssue(url, error))
             return true
         }) else { throw LibraryError.unavailable(root.path) }
         var candidates: [URL] = []
@@ -75,11 +158,12 @@ extension LibrarySession {
         while let candidate = enumerator.nextObject() as? URL {
             try Task.checkCancellation()
             try accessValidation?.validate()
-            if candidate.standardizedFileURL == url.standardizedFileURL || AppIdentity.isLibraryName(candidate.lastPathComponent) {
+            if candidate.standardizedFileURL == url.standardizedFileURL || AppIdentity.isLibraryName(candidate.lastPathComponent) || isDotHidden(candidate) {
                 enumerator.skipDescendants(); continue
             }
-            let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
+            if FolderPackages.skipIfPackage(candidate, in: enumerator) { continue }
+            let values = Self.fileKind(candidate)
+            guard values?.isSymbolicLink != true, Self.isRegularFile(candidate, values: values) else { continue }
             discoveredFiles += 1
             if PhotoDecoder.supportedExtensions.contains(candidate.pathExtension.lowercased()) {
                 candidates.append(candidate)
@@ -91,12 +175,25 @@ extension LibrarySession {
                 await Task.yield()
             }
         }
+        #if os(Windows)
+        // A network share (`//server/share/…`) the enumerator finds nothing in: walk it by hand, with the path in Windows' own spelling.
+        if discoveredFiles == 0, enumerationErrors.isEmpty, root.path.hasPrefix("//") {
+            Self.walkShare(root, candidates: &candidates, files: &discoveredFiles, unsupported: &report.unsupported)
+        }
+        #endif
+        Self.traceScan("scan \(root.path): \(discoveredFiles) files, \(candidates.count) photos, first \(candidates.first?.path ?? "-")")
         await progress?(.discovering(files: discoveredFiles, photos: candidates.count))
         try Task.checkCancellation()
-        report.failed += enumerationErrors.count
-        report.requiresRescan = !enumerationErrors.isEmpty
+        let realErrors = enumerationErrors.filter { !WindowsFileGuard.isUnopenableIssue($0) }
+        report.failed += realErrors.count
+        report.unsupported += enumerationErrors.count - realErrors.count
+        report.requiresRescan = !realErrors.isEmpty
         enumerationErrors.forEach { report.issue($0) }
-        return try await ingestPhotos(source: source, root: root, candidates: candidates, minimumAge: minimumAge, initialReport: report, progress: progress, approvedRoot: approvedRoot, work: work, accessValidation: accessValidation, width: width, now: now)
+        let discovered = Date()
+        Self.traceScan("walk: \(discoveredFiles) files in \(String(format: "%.2f", discovered.timeIntervalSince(scanBegan))) s")
+        let result = try await ingestPhotos(source: source, root: root, candidates: candidates, minimumAge: minimumAge, initialReport: report, progress: progress, approvedRoot: approvedRoot, work: work, accessValidation: accessValidation, width: width, now: now)
+        Self.traceScan("ingest: \(String(format: "%.2f", Date().timeIntervalSince(discovered))) s")
+        return result
     }
 
     /// What the folder walk meets, in the walk's order: a regular file (a photo or not), an error the
@@ -117,8 +214,9 @@ extension LibrarySession {
         var count = 0, seen = 0
         while count < enough, seen < looked, let entry = entries.nextObject() as? URL {
             seen += 1
+            if isDotHidden(entry) { continue }
             let values = try? entry.resourceValues(forKeys: Set(keys))
-            if values?.isDirectory == true, values?.isSymbolicLink != true, values?.isPackage != true { count += 1 }
+            if values?.isDirectory == true, values?.isSymbolicLink != true, !FolderPackages.isPackage(entry, isDirectory: true, reported: values?.isPackage) { count += 1 }
         }
         return count
     }
@@ -132,24 +230,25 @@ extension LibrarySession {
                            accessValidation: PhotoArrivalAccessValidation?) throws -> (events: [ScanEvent], folders: [URL])? {
         var events: [ScanEvent] = [], folders: [URL] = []
         guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
-            events.append(.error("\(url.lastPathComponent): \(OwnerErrorText(error).message)"))
+            events.append(.error(WindowsFileGuard.walkIssue(url, error)))
             return true
         }) else { return nil }
         let library = library.standardizedFileURL
         while let candidate = enumerator.nextObject() as? URL {
             if Task.isCancelled || cancel?.isSet == true { throw CancellationError() }
             try accessValidation?.validate()
-            if candidate.standardizedFileURL == library || AppIdentity.isLibraryName(candidate.lastPathComponent) {
+            if candidate.standardizedFileURL == library || AppIdentity.isLibraryName(candidate.lastPathComponent) || isDotHidden(candidate) {
                 enumerator.skipDescendants(); continue
             }
+            if FolderPackages.skipIfPackage(candidate, in: enumerator) { continue }
             if splitting, enumerator.level == 1,
                let values = try? candidate.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
-               values.isDirectory == true, values.isSymbolicLink != true, values.isPackage != true {
+               values.isDirectory == true, values.isSymbolicLink != true, !FolderPackages.isPackage(candidate, isDirectory: true, reported: values.isPackage) {
                 enumerator.skipDescendants()
                 events.append(.folder(folders.count)); folders.append(candidate)
                 continue
             }
-            let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            let values = Self.fileKind(candidate)
             guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
             events.append(.file(candidate, supported: PhotoDecoder.supportedExtensions.contains(candidate.pathExtension.lowercased())))
         }
@@ -228,11 +327,39 @@ extension LibrarySession {
     /// are read ahead on up to that many threads, and each stretch of eight files between two waits has its
     /// safe paths and fingerprints looked up side by side right after the wait. Each record is read at the
     /// file's own turn. `now` is read at each file to tell its age; only a test gives anything but the clock.
+    /// Times a step of the import loop for `TRAILBACK_IMPORT_TRACE` off the Mac; on the Mac it just runs the step.
+    @inline(__always) static func timed<T>(_ stage: Int, _ body: () throws -> T) rethrows -> T {
+        #if canImport(Darwin)
+        return try body()
+        #else
+        return try ImportStageTrace.time(stage, body)
+        #endif
+    }
+
     func ingestPhotos(source: SourceRecord, root: URL, candidates: [URL], minimumAge: TimeInterval, initialReport: ImportReport,
         progress: (@Sendable (PhotoImportProgress) async -> Void)?, approvedRoot: URL? = nil, work: PhotoArrivalWork? = nil, accessValidation: PhotoArrivalAccessValidation? = nil,
         width: Int = RoutingTuning.workers, now: @escaping @Sendable () -> Date = { Date() }) async throws -> ImportReport {
         var report = initialReport
-        let base = root.standardizedFileURL.path + "/"
+        let base = SafePath.prefix(of: root)
+        // Placeholders and names Windows cannot open are left out before anything reads them: a read would
+        // start a download. They stay in the report as postponed, so a later rescan takes them once they are here.
+        var candidates = candidates
+        #if os(Windows)
+        candidates = candidates.filter { file in
+            guard let skip = WindowsFileGuard.skip(file) else { return true }
+            let relative = SafePath.relative(of: file, under: root) ?? file.lastPathComponent
+            switch skip {
+            case .cloudPlaceholder:
+                report.deferred += 1
+                report.retry(relative, reason: .deferred)
+                report.issue(String(localized: "\(relative): 클라우드에만 있는 파일이라 건너뛰었습니다. 기기에 내려받은 뒤 다시 확인하세요."))
+            case .unopenableName:
+                report.unsupported += 1
+                report.issue(String(localized: "\(relative): Windows에서 열 수 없는 이름이라 건너뛰었습니다."))
+            }
+            return false
+        }
+        #endif
         let total = candidates.count
         if let work { try validatePhotoArrivalWork(work) }
         var observed: [String: FileFingerprint] = [:]
@@ -260,29 +387,117 @@ extension LibrarySession {
         // The saves between two suspension points commit together: one sync for eight photos, not one
         // each. Nothing else can write in between, and a failed save still fails only its own row.
         var saving = false
+        // Off the Mac the reading threads also write each new photo's thumbnail (see `IngestAhead.thumbnailID`). The loop keeps
+        // the ones whose photo it saves and removes the rest when it ends, so a deferred or changed file leaves nothing behind.
+        var earlyThumbnails: URL?
+        var writtenEarly: Set<UUID> = [], keptEarly: Set<UUID> = []
+        #if !canImport(Darwin)
+        let thumbnailsFolder = url.appendingPathComponent("Thumbnails")
+        if (try? FileManager.default.createDirectory(at: thumbnailsFolder, withIntermediateDirectories: true)) != nil { earlyThumbnails = thumbnailsFolder }
+        // A run that was killed between two commits leaves the previews it wrote ahead for photos that were never saved; they are
+        // taken away here, before this run writes its own (the Mac writes a preview only with its photo, so it has none).
+        if earlyThumbnails != nil, let sources = try? database.sources() {
+            var known = Set<UUID>(); var complete = true
+            for source in sources { if let ids = try? database.photoIDs(sourceID: source.id) { known.formUnion(ids) } else { complete = false } }
+            if complete, let names = try? FileManager.default.contentsOfDirectory(atPath: thumbnailsFolder.path) {
+                for name in names where name.hasSuffix(".jpg") {
+                    if let id = UUID(uuidString: String(name.dropLast(4))), !known.contains(id) { try? FileManager.default.removeItem(at: thumbnailsFolder.appendingPathComponent(name)) }
+                }
+            }
+        }
+        defer { for id in writtenEarly.subtracting(keptEarly) { try? FileManager.default.removeItem(at: thumbnailURL(id)) } }
+        #endif
+        // Off the Mac a commit waits for the disk about as long as it takes to read and decode a dozen photos (a Windows or a
+        // network disk more), so many photos commit together there (512 photos: each commit rewrites the pages its photos touch, a 20,000-photo import wrote 15 times the final library at 32 and a sixth of that at 512; a call that has waited 0.1 s still gets in at the next eighth photo (see ImportYield)); the Mac keeps its eight. The progress report, the check of
+        // the folder's link and the pause for other work come at the same boundary.
+        #if canImport(Darwin)
+        let group = 8
+        #else
+        // TRAILBACK_IMPORT_GROUP sets it for measuring (the Mac's own group of eight can be tried on another system).
+        let group = Int(ProcessInfo.processInfo.environment["TRAILBACK_IMPORT_GROUP"] ?? "").flatMap { $0 > 0 ? $0 : nil } ?? 512
+        // Pages of a group's saves stay in memory until its commit (the connection's 64 MB, see `Database.init`): past the default
+        // 2 MB of cache SQLite would write them out early and take the lock that stops other readers (the screen's own reads) for
+        // the rest of the group.
+        // A commit in the default journal mode writes the journal, flushes it, writes the library, flushes it and deletes the
+        // journal; where a flush reaches the disk (Windows) and every file made is looked at (Defender) that is most of the wait
+        // of a call that has to come in at a commit. For the import only, the log mode commits with one write and one flush.
+        // A library switched back at the end leaves no log file behind; one left by a killed import is read back by the next open.
+        // If another connection holds the library the switch is refused and the mode stays as it was.
+        let logMode = ProcessInfo.processInfo.environment["TRAILBACK_IMPORT_WAL"] != "0"
+            && ImportLogMode.allowed(forLibrary: url)
+            && (try? database.scalar("PRAGMA journal_mode=WAL")) == "wal"
+        if logMode { try? database.execute("PRAGMA synchronous=NORMAL") }
+        defer {
+            if logMode {
+                try? database.execute("PRAGMA synchronous=FULL")
+                // Fold the log into the library first; if another connection keeps the switch from going through, the
+                // library stays in log mode and the next import's switch (or its checkpoint) tries again.
+                _ = try? database.scalar("PRAGMA wal_checkpoint(TRUNCATE)")
+                _ = try? database.scalar("PRAGMA journal_mode=DELETE")
+            }
+        }
+        #endif
         defer { if saving, (try? database.execute("COMMIT")) == nil { try? database.execute("ROLLBACK") } }
+        var lastEarlyCommit = Date.distantPast
+        // A group on slow media (12 MP files over a network or 9p drive) can take minutes; a group open that long holds the write
+        // lock, and its commit then waits behind any reader past the 5 s busy timeout ("database is locked"). Never longer than this.
+        var lastGroupStart = Date()
+        // How often a waiting call or a long-open group is looked for: every eighth photo on the Mac; off the Mac every photo,
+        // because on slow media (9p, a network share) eight photos can take twenty seconds. The cooldown keeps commits from piling up.
+        #if canImport(Darwin)
+        let earlyStep = 8
+        #else
+        let earlyStep = 1
+        #endif
+        // TRAILBACK_TRACE_IMPORT=1: every wait over 50 ms inside the import loop (the commit, the read-ahead wait, the longest a screen
+        // call had waited when it got in) goes to standard error, to see which one makes a screen call late.
+        let traceImport = ProcessInfo.processInfo.environment["TRAILBACK_TRACE_IMPORT"] != nil
+        func traced<T>(_ what: String, _ body: () throws -> T) rethrows -> T {
+            guard traceImport else { return try body() }
+            let start = Date(); defer { let took = Date().timeIntervalSince(start); if took > 0.05 { FileHandle.standardError.write(Data("import-trace \(what) \(Int(took * 1000)) ms\n".utf8)) } }
+            return try body()
+        }
         func commitSaves() throws {
             guard saving else { return }
             saving = false
             // A failure SQLite answers by rolling the whole group back leaves no transaction to commit:
             // the photos counted as added were not kept, so the import must not say it went well.
             guard database.isInTransaction else { throw LibraryError.database(String(localized: "사진 정보를 저장하지 못했습니다. 다시 가져오세요.")) }
-            do { try database.execute("COMMIT") } catch { try? database.execute("ROLLBACK"); throw error }
+            do { try traced("commit") { try database.execute("COMMIT") } } catch { try? database.execute("ROLLBACK"); throw error }
         }
         func files(at start: Int) -> [URL] { Array(ordered[start..<min(start + slice, ordered.count)]) }
         func readAhead(startingAt start: Int) -> [IngestAhead?] {
             let files = files(at: start)
             guard let wants = readAheadWants(files, sourceID: source.id, base: base, width: width) else { return [] }
-            return Self.readAhead(files, wants: wants, base: base, root: root, minimumAge: minimumAge, now: now, cancel: nil)
+            return Self.readAhead(files, wants: wants, base: base, root: root, minimumAge: minimumAge, now: now, cancel: nil, thumbnails: earlyThumbnails)
         }
         func startReadAhead(startingAt start: Int) -> IngestReadAhead? {
             let files = files(at: start)
             guard let wants = readAheadWants(files, sourceID: source.id, base: base, width: width) else { return nil }
-            return IngestReadAhead(files, wants: wants, base: base, root: root, minimumAge: minimumAge, now: now)
+            return IngestReadAhead(files, wants: wants, base: base, root: root, minimumAge: minimumAge, now: now, thumbnails: earlyThumbnails)
         }
         for (index, file) in ordered.enumerated() {
             // Report before processing so every continue path advances, including unchanged/deferred files.
-            if index.isMultiple(of: 8) {
+            // A call that has waited 0.1 s gets in at the next eighth photo, even in the middle of a large group.
+            // Off the Mac a slice that is not read yet is waited for without holding the library: on slow media (9p, a share) the
+            // wait is minutes, and a call from the screen would sit behind it. The group is committed first, and the checks of the
+            // boundary run again after the wait, so nothing is decided on what a call in between could have changed.
+            var forcedBoundary = false
+            #if !canImport(Darwin)
+            if index > 0, index.isMultiple(of: slice), let waiting = pending, !waiting.isFinished(within: 0.25) {
+                try commitSaves()
+                forcedBoundary = true
+                while !waiting.isFinished {
+                    try Task.checkCancellation()
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+            }
+            #endif
+            let boundary = forcedBoundary || index.isMultiple(of: group) || (saving && index.isMultiple(of: earlyStep) && Date().timeIntervalSince(lastGroupStart) > 3) || (saving && index.isMultiple(of: earlyStep) && ImportYield.longestWait > ImportYield.patience && Date().timeIntervalSince(lastEarlyCommit) > ImportYield.cooldown)
+            if boundary {
+                if !index.isMultiple(of: group) { lastEarlyCommit = Date() }
+                lastGroupStart = Date()
+                if traceImport, ImportYield.longestWait > 0.05 { FileHandle.standardError.write(Data(String(format: "import-trace call waited %.0f ms at photo %d\n", ImportYield.longestWait * 1000, index).utf8)) }
                 try commitSaves()
                 await progress?(.reading(completed: index, total: total))
                 await Task.yield()
@@ -293,13 +508,16 @@ extension LibrarySession {
                 if let approvedRoot { try validatePhotoArrivalRoot(sourceID: source.id, root: root, approvedRoot: approvedRoot, accessValidation: accessValidation) }
                 if let work { try validatePhotoArrivalWork(work) }
             }
-            if index.isMultiple(of: 8), !database.isInTransaction {
+            if boundary, !database.isInTransaction {
                 saving = (try? database.execute("BEGIN IMMEDIATE")) != nil
             }
             if index.isMultiple(of: slice) {
                 // Waited for here, not awaited: nothing else may enter between the checks above and the saves.
                 // After the first slice, the boundary before already decided this one: no helper means no hints.
+                let readAheadStart = Date()
                 ahead = index == 0 ? readAhead(startingAt: 0) : (pending?.wait() ?? [])
+                if traceImport, Date().timeIntervalSince(readAheadStart) > 0.05 { FileHandle.standardError.write(Data("import-trace read-ahead wait \(Int(Date().timeIntervalSince(readAheadStart) * 1000)) ms\n".utf8)) }
+                for case let slot? in ahead { if let id = slot.thumbnailID { writtenEarly.insert(id) } }
                 pending = index + slice < ordered.count ? startReadAhead(startingAt: index + slice) : nil
             }
             let early = ahead.indices.contains(index % slice) ? ahead[index % slice] : nil
@@ -314,8 +532,10 @@ extension LibrarySession {
             do {
                 // Validate the received path before following links; otherwise a swapped link can adopt its target's identity.
                 let normalizedFile = file.standardizedFileURL
-                guard normalizedFile.path.hasPrefix(base) else { throw LibraryError.unsafePath(file.path) }
-                let relative = String(normalizedFile.path.dropFirst(base.count))
+                guard let relative = SafePath.relative(of: normalizedFile, under: root) else {
+                    Self.traceScan("outside: root \(root.path) file \(file.path) standardized \(normalizedFile.path)")
+                    throw LibraryError.unsafePath(file.path)
+                }
                 retryPath = relative
                 let safe = try look?.safe.get() ?? SafePath.resolve(relative, under: root)
                 let before = try look?.fingerprint?.get() ?? FileFingerprint.read(safe)
@@ -330,7 +550,7 @@ extension LibrarySession {
                     continue
                 }
                 // Callbacks/yields let other batches enter this actor. Read the current identity per file.
-                let previous = try database.photo(sourceID: source.id, relativePath: relative)
+                let previous = try Self.timed(8) { try database.photo(sourceID: source.id, relativePath: relative) }
                 if let previous, previous.fingerprint != before {
                     report.changed += 1
                     report.issue(String(localized: "\(String(describing: relative)): 가져온 뒤 원본 파일이 바뀌었습니다. 보관한 사진 정보는 그대로 두었습니다. 다시 분석하기 전에 원본을 확인하세요."))
@@ -353,22 +573,27 @@ extension LibrarySession {
                 let earlyDecoded = early?.decoded(of: safe, at: before), earlyDigest = early?.digest(of: safe, at: before)
                 let decoded = try earlyDecoded ?? autoreleasepool { try PhotoDecoder.decode(safe) }
                 let digest = try earlyDigest ?? FileDigest.sha256(of: safe)
-                guard try FileFingerprint.read(safe) == before else { report.deferred += 1; report.retry(relative, reason: .deferred); continue }
+                guard try Self.timed(7, { try FileFingerprint.read(safe) }) == before else { report.deferred += 1; report.retry(relative, reason: .deferred); continue }
                 IngestAhead.verify(safe, at: before, digest: earlyDigest, decoded: earlyDecoded)
                 try accessValidation?.validate()
-                let id = previous?.id ?? UUID()
+                let earlyID = early?.thumbnailID(of: safe, at: before)
+                let id = previous?.id ?? earlyID ?? UUID()
                 var previewIssue: String?
                 if let data = decoded.thumbnail {
-                    let folder = url.appendingPathComponent("Thumbnails")
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    try data.write(to: thumbnailURL(id), options: .atomic)
+                    if earlyID != nil, earlyID == id {
+                        keptEarly.insert(id)
+                    } else {
+                        let folder = url.appendingPathComponent("Thumbnails")
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        try Self.timed(5) { try ReplaceableFile.write(data, to: thumbnailURL(id), flushing: false) }
+                    }
                 } else {
                     previewIssue = PhotoRecord.previewUnavailable
                     report.issue(String(localized: "\(String(describing: relative)): 미리보기를 만들지 못했습니다. 사진 정보는 가져왔습니다."))
                 }
                 let photo = PhotoRecord(id: id, sourceID: source.id, relativePath: relative, fingerprint: before, metadata: decoded.metadata, previewIssue: previewIssue, contentDigest: digest)
                 try accessValidation?.validate()
-                try database.save(photo)
+                try Self.timed(6) { try database.save(photo) }
                 if previous == nil { report.added(photo) } else { report.unchanged += 1 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -381,6 +606,19 @@ extension LibrarySession {
                 else { report.failed += 1; report.retry(retryPath, reason: .failed) }
                 report.issue("\(file.lastPathComponent): \(error.localizedDescription)")
             } catch {
+                Self.traceScan("failed \(file.path): \(error)")
+                #if os(Windows)
+                // The system drops a trailing dot or space from a name before it looks the file up, so a listed file
+                // such as `trail.jpg.` is then "not found": it is a name Windows cannot open, not a lost file.
+                let nsError = error as NSError
+                let notFound = (nsError.domain == NSCocoaErrorDomain && (nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError))
+                    || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT))
+                if notFound, WindowsFileGuard.info(WindowsFileGuard.mended(file.path)) == nil {
+                    report.unsupported += 1
+                    report.issue(String(localized: "\(file.lastPathComponent): Windows에서 열 수 없는 이름이라 건너뛰었습니다."))
+                    continue
+                }
+                #endif
                 report.failed += 1
                 report.retry(retryPath, reason: .failed)
                 report.issue("\(file.lastPathComponent): \(OwnerErrorText(error).message)")
@@ -419,7 +657,14 @@ extension LibrarySession {
             return (thumbnailURL(previous.id).path, previous.contentDigest != nil)
         }
         let wants = ParallelWork.mapInOrder(saved, width: width) { saved -> IngestAhead.Want? in
-            guard let saved, FileManager.default.fileExists(atPath: saved.thumbnail) else { return .decode }
+            guard let saved else {
+                #if canImport(Darwin)
+                return .decode
+                #else
+                return .decodeNew
+                #endif
+            }
+            guard FileManager.default.fileExists(atPath: saved.thumbnail) else { return .decode }
             return saved.hashed ? nil : .digest
         }
         guard width > 1, wants.contains(where: { $0 != nil }) else { return nil }
@@ -429,19 +674,43 @@ extension LibrarySession {
     /// Decodes and hashes a slice of files side by side, for the files the loop will most likely decode or
     /// hash. Anything unusual (an error, a young or changing file) is left for the loop to meet itself.
     /// Static and given only plain values, so it cannot reach the library or its database.
-    fileprivate static func readAhead(_ files: [URL], wants: [IngestAhead.Want?], base: String, root: URL, minimumAge: TimeInterval, now: @escaping @Sendable () -> Date, cancel: CancelFlag?) -> [IngestAhead?] {
+    fileprivate static func readAhead(_ files: [URL], wants: [IngestAhead.Want?], base: String, root: URL, minimumAge: TimeInterval, now: @escaping @Sendable () -> Date, cancel: CancelFlag?, thumbnails: URL? = nil) -> [IngestAhead?] {
         let read = try? ParallelWork.orderedMap(Array(zip(files, wants)), width: files.count, cancel: cancel, observesTask: false) { file, want -> IngestAhead? in
             guard let want else { return nil }
             return try? autoreleasepool { () throws -> IngestAhead? in
                 let path = file.standardizedFileURL.path
                 guard path.hasPrefix(base) else { return nil }
+                #if !canImport(Darwin)
+                let fileStarted = DispatchTime.now().uptimeNanoseconds
+                #endif
                 let safe = try SafePath.resolve(String(path.dropFirst(base.count)), under: root)
                 let before = try FileFingerprint.read(safe)
                 guard before.bytes > 0, now().timeIntervalSince(before.modified) >= minimumAge else { return nil }
-                let decoded = want == .decode ? try PhotoDecoder.decode(safe) : nil
-                let digest = try FileDigest.sha256(of: safe)
-                guard try FileFingerprint.read(safe) == before else { return nil }
-                return IngestAhead(safe: safe, fingerprint: before, decoded: decoded, digest: digest)
+                var decoded: PhotoDecoder.Result?, digest: String?
+                #if !canImport(Darwin)
+                // A JPEG, PNG, HEIC or TIFF is read once, not once to decode and once more to hash.
+                if want == .decode || want == .decodeNew, let once = try PhotoDecoder.decodeReadingOnce(safe) { decoded = once.result; digest = once.digest }
+                #endif
+                if digest == nil {
+                    decoded = want == .decode || want == .decodeNew ? try PhotoDecoder.decode(safe) : nil
+                    digest = try FileDigest.sha256(of: safe)
+                }
+                #if !canImport(Darwin)
+                // TRAILBACK_TRACE_FILES=1: one line per file read (kind, bytes, wanted work, milliseconds; no names), to find which files are slow.
+                if ImportFileTrace.enabled { ImportFileTrace.note(kind: safe.pathExtension.lowercased(), bytes: before.bytes, want: want, started: fileStarted) }
+                #endif
+                guard let digest, try FileFingerprint.read(safe) == before else { return nil }
+                var written: UUID?
+                #if !canImport(Darwin)
+                // A new photo's thumbnail is written here, beside the other photos' reading, not one at a time in the loop.
+                // The loop keeps it if it saves the photo, and removes it if it does not.
+                if want == .decodeNew, let thumbnails, let data = decoded?.thumbnail {
+                    let id = UUID()
+                    let file = thumbnails.appendingPathComponent("\(id.uuidString).jpg", isDirectory: false)
+                    if (try? ReplaceableFile.write(data, to: file, flushing: false)) != nil { written = id }
+                }
+                #endif
+                return IngestAhead(safe: safe, fingerprint: before, decoded: decoded, digest: digest, thumbnailID: written)
             }
         }
         return read ?? []
@@ -455,12 +724,17 @@ final class IngestReadAhead: @unchecked Sendable {
     private let lock = NSLock()
     private var result: [IngestAhead?] = []
 
-    init(_ files: [URL], wants: [IngestAhead.Want?], base: String, root: URL, minimumAge: TimeInterval, now: @escaping @Sendable () -> Date) {
+    init(_ files: [URL], wants: [IngestAhead.Want?], base: String, root: URL, minimumAge: TimeInterval, now: @escaping @Sendable () -> Date, thumbnails: URL? = nil) {
         DispatchQueue.global(qos: .userInitiated).async(group: group) { [self] in
-            let read = LibrarySession.readAhead(files, wants: wants, base: base, root: root, minimumAge: minimumAge, now: now, cancel: cancel)
+            let read = LibrarySession.readAhead(files, wants: wants, base: base, root: root, minimumAge: minimumAge, now: now, cancel: cancel, thumbnails: thumbnails)
             lock.lock(); result = read; lock.unlock()
         }
     }
+
+    /// Whether the slice is read, so that `wait()` returns at once.
+    var isFinished: Bool { group.wait(timeout: .now()) == .success }
+    /// Whether it is read within `seconds`: a short wait is cheaper than closing the group to let a call in.
+    func isFinished(within seconds: Double) -> Bool { group.wait(timeout: .now() + seconds) == .success }
 
     /// The slice once every helper finished.
     func wait() -> [IngestAhead?] {
@@ -484,11 +758,13 @@ struct IngestLook {
 
 /// One file's decode and hash, read while the file kept one fingerprint from before to after.
 struct IngestAhead: Sendable {
-    enum Want: Sendable { case decode, digest }
+    enum Want: Sendable { case decode, digest, decodeNew }
     let safe: URL
     let fingerprint: FileFingerprint
     let decoded: PhotoDecoder.Result?
     let digest: String
+    /// Off the Mac, a new photo's thumbnail is written by the reading thread under this id, which the loop then keeps.
+    var thumbnailID: UUID? = nil
 
     /// The values stand only for the same file in the same state the loop has just read.
     func decoded(of url: URL, at state: FileFingerprint) -> PhotoDecoder.Result? {
@@ -496,6 +772,9 @@ struct IngestAhead: Sendable {
     }
     func digest(of url: URL, at state: FileFingerprint) -> String? {
         url == safe && state == fingerprint ? digest : nil
+    }
+    func thumbnailID(of url: URL, at state: FileFingerprint) -> UUID? {
+        url == safe && state == fingerprint ? thumbnailID : nil
     }
 
     /// Under `RoutingTuning.verifies`, the values the loop took from a read ahead are read again here and

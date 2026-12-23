@@ -32,9 +32,5 @@ final class RecallAreaNames {
     /// The town a day is named by (`OfflinePlaceNameSet.dayName`), in the app's language as the day's own
     /// spots in it keep it (`Entry.shownSettlement`), so that another town kept by the same name elsewhere
     /// never lends it its names; else the kept name itself. Nil when no town holds enough of the day.
-    func dayTown(_ located: [(time: Date, coordinate: GeoCoordinate)]) -> String? {
-        let entries = located.map { (time: $0.time, entry: offline[Self.key($0.coordinate)]) }
-        guard let town = OfflinePlaceNameSet.dayName(entries.map { ($0.time, $0.entry?.settlement) }) else { return nil }
-        return entries.lazy.compactMap(\.entry).first { $0.settlement == town && $0.settlementNames != nil }?.shownSettlement ?? town
-    }
+    func dayTown(_ located: [(time: Date, coordinate: GeoCoordinate)]) -> String? { RecallWords.dayTown(located, names: offline) }
 }

@@ -22,10 +22,22 @@ struct RoutingMemo {
     }
     var temporal: Entry<Bool, TemporalSnapshot>?
     var temporalWithPhotos: Entry<Bool, TemporalSnapshot>?
+    /// The evidence of one trip: every record, and the points of the trip's own sources only.
+    var tripTemporal: Entry<Set<UUID>, TemporalSnapshot>?
     var workspace: Entry<WorkspaceKey, TripWorkspace>?
     /// Every photo record of the library, decoded once for all the trips opened in turn.
     var photos: Entry<Bool, [PhotoRecord]>?
     var datasets: Entry<Int, [NetworkDataset]>?
+    /// The newest saved analysis of a trip's revisions (`latestTripAnalysis`): a 5 MB record for a long trip, decoded once while the library stays as it is.
+    var analysis: Entry<Set<UUID>, TripAnalysis?>?
+    /// The model's scene readings of every photo (`photoScenes`); a new reading changes the library state, so it is read afresh.
+    var scenes: Entry<Bool, [UUID: String]>?
+    /// The same readings of some photos only (a trip's), read without every other photo's.
+    var someScenes: Entry<Set<UUID>, [UUID: String]>?
+    /// The reading of every flight screen (`flightScreenReadings`); a new reading changes the library state.
+    var flightScreens: Entry<Bool, [UUID: FlightScreenReading]>?
+    /// A trip's train rides as `recallRailLines` reads them; the open trip and its road plan ask for them in turn.
+    var railLines: Entry<UUID, [RecallRailLine]>?
     var permitted: Entry<WorkspaceIdentity, Set<String>>?
     var trusted: Entry<UUID, Set<UUID>>?
     var constraints: Entry<WorkspaceIdentity, PhotoTrackRouteConstraints>?
@@ -39,6 +51,27 @@ struct RoutingMemo {
     var reads: [PartialKeyPath<RoutingMemo>: Int] = [:]
     /// Road datasets whose kept bytes were found to match their digest, and the state they were read in.
     var verifiedBytes: [RetainedRoadNetworkKey: Database.CacheStamp] = [:]
+    /// The areas the railways of a trip's lines were looked for in (`railwayPath`), the one used longest ago let go of
+    /// first, within the nodes the road store holds ahead. One stands only while its bytes' check does.
+    var railAreas = RailAreaCache()
+}
+
+struct RailAreaCache {
+    private(set) var graphs: [RetainedRoadNetworkKey: RoadNetwork] = [:]
+    private var order: [RetainedRoadNetworkKey] = []
+    private var nodes = 0
+    mutating func use(_ key: RetainedRoadNetworkKey) -> RoadNetwork? {
+        guard let graph = graphs[key] else { return nil }
+        if order.last != key { order.removeAll { $0 == key }; order.append(key) }
+        return graph
+    }
+    mutating func keep(_ key: RetainedRoadNetworkKey, _ graph: RoadNetwork, limit: Int) {
+        guard graph.nodes.count <= limit, graphs[key] == nil else { return }
+        while nodes + graph.nodes.count > limit, let oldest = order.first {
+            order.removeFirst(); nodes -= graphs.removeValue(forKey: oldest)?.nodes.count ?? 0
+        }
+        graphs[key] = graph; order.append(key); nodes += graph.nodes.count
+    }
 }
 
 extension LibrarySession {
@@ -71,6 +104,11 @@ extension LibrarySession {
         try remembered(\.photos, key: true, ignoringReadings: true, same: ==) { try database.photos() }
     }
 
+    /// `Database.latestTripAnalysis(revisionIDs:)`, kept while the library stays as it is (a model's reading of a photo does not change it).
+    func keptLatestTripAnalysis(revisionIDs: Set<UUID>) throws -> TripAnalysis? {
+        try remembered(\.analysis, key: revisionIDs, ignoringReadings: true, same: ==) { try database.latestTripAnalysis(revisionIDs: revisionIDs) }
+    }
+
     /// The road datasets as `networkDatasets()` reads them.
     func keptNetworkDatasets() throws -> [NetworkDataset] {
         try remembered(\.datasets, key: 0, ignoringReadings: true, same: ==) { try readNetworkDatasets() }
@@ -96,11 +134,11 @@ extension LibrarySession {
     /// Whether these bytes of a dataset were already found to match its digest in this library state.
     func bytesAlreadyVerified(_ key: RetainedRoadNetworkKey) -> Bool {
         guard RoutingTuning.keepsReads, !RoutingTuning.verifies, let stamp = routingMemo.verifiedBytes[key] else { return false }
-        return (try? database.cacheStamp(ignoringReadings: true)) == stamp
+        return (try? database.networkBytesStamp()) == stamp
     }
     /// A photo's scene or other reading written since leaves the check standing: it changes no road bytes.
     func noteBytesVerified(_ key: RetainedRoadNetworkKey) {
-        guard RoutingTuning.keepsReads, let stamp = try? database.cacheStamp(ignoringReadings: true) else { return }
+        guard RoutingTuning.keepsReads, let stamp = try? database.networkBytesStamp() else { return }
         if routingMemo.verifiedBytes.count >= 8_192 { routingMemo.verifiedBytes.removeAll() }
         routingMemo.verifiedBytes[key] = stamp
     }

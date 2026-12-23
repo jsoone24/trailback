@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 /// A named map source and two observed anchors support a crossing hypothesis.
 public struct FerryAnchorPreview: Sendable {

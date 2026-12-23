@@ -1,4 +1,5 @@
 import Foundation
+import Crypto
 
 /// A train ride inferred from the photos at either end: both lie by a railway, the line between
 /// them fits the time, and nothing in the photos says it was a car. It is drawn as an inferred
@@ -43,6 +44,21 @@ public struct OpenStreetMapFetchEstimate: Equatable, Sendable {
     public let seconds: Double
     public var areas: Int { networkAreas + local }
     public var networkAreas: Int { streets + main + ferries }
+
+    /// 지도 받기's question (the 받기 sends to the public server): "지도 17곳을 공개 서버에서 받을까요?"
+    public var questionTitle: String {
+        String(localized: "지도 \(String(describing: networkAreas))곳을 공개 서버에서 받을까요?")
+    }
+    public var megabytes: Int { max(1, Int((Double(bytes) / 1_000_000).rounded())) }
+    public var minutes: Int { max(1, Int((seconds / 60).rounded(.up))) }
+    /// "거리 12곳 · 철도·주요 도로 5곳 · 페리 2곳 · 약 48 MB · 약 4분" and what is sent.
+    public var questionMessage: String {
+        var kinds: [String] = []
+        if streets > 0 { kinds.append(String(localized: "거리 \(String(describing: streets))곳")) }
+        if main > 0 { kinds.append(String(localized: "철도·주요 도로 \(String(describing: main))곳")) }
+        if ferries > 0 { kinds.append(String(localized: "페리 \(String(describing: ferries))곳")) }
+        return kinds.joined(separator: " · ") + " · " + String(localized: "약 \(String(describing: megabytes)) MB · 약 \(String(describing: minutes))분\n걷기 경로를 정확히 맞추는 거리 지도부터 받습니다. 받은 지도는 보관함에 남아 다시 받지 않습니다. 경로 주변 지역의 범위만 OpenStreetMap 서버에 보냅니다.")
+    }
 }
 
 /// What one run of `fetchOpenStreetMapAreas` did, counted in places as the estimate counts them.
@@ -431,7 +447,7 @@ extension LibrarySession {
     /// read as water or as the inside of a cabin. Only these are measured for crossings, which keeps
     /// the areas read and asked for few.
     func waterLegs(workspace: TripWorkspace) throws -> [RecallWaterHops.Leg] {
-        let scenes = try photoScenes()
+        let scenes = try photoScenes(ids: Set(workspace.photos.map(\.id)))
         let marks = workspace.photos.compactMap { photo -> Date? in
             guard let time = photo.time, ["water", "aircraft_cabin_in_flight"].contains(scenes[photo.id] ?? "") else { return nil }
             return time
@@ -627,8 +643,12 @@ extension LibrarySession {
     /// owner saved as one; the inferred lines stay stored, also through a later inference run, and
     /// return when that is taken back.
     public func recallRailLines(tripID: UUID) throws -> [RecallRailLine] {
-        let inferred = !(try tripUnusedModes(tripID: tripID)).contains(.rail)
-        return try database.entities("recallRailLine", as: RecallRailLine.self).filter { $0.tripID == tripID && (inferred || $0.basis == .owner) }
+        try remembered(\.railLines, key: tripID, same: ==) {
+            let inferred = !(try tripUnusedModes(tripID: tripID)).contains(.rail)
+            let lines = try database.rowsOfTrip(kind: "recallRailLine", tripID: tripID).map { try database.decodeAll($0, as: RecallRailLine.self) }
+                ?? database.entities("recallRailLine", as: RecallRailLine.self)
+            return lines.filter { $0.tripID == tripID && (inferred || $0.basis == .owner) }
+        }
     }
 
     /// Parses the areas the next groups of rides are looked for in, on the threads of `roadGraphs`, while this
@@ -637,13 +657,43 @@ extension LibrarySession {
     /// be read here is left for `network(source:)` to meet as before.
     func parseRailAreasAhead(_ upcoming: [[NetworkDataset]]) {
         guard routingWorkers > 1 else { return }
+        // The bytes are read and checked against the digest by the thread that parses the area, as the
+        // route-first matching does (`parseRouteFirstRoadsAhead`): reading and hashing a whole area here
+        // held up the session for each of the next groups' areas, one after the other.
+        let reader = database.networkBytesReader
+        let stamp = RoutingTuning.keepsReads && !RoutingTuning.verifies ? try? database.networkBytesStamp() : nil
         for areas in upcoming {
             for source in areas {
                 let key = RetainedRoadNetworkKey(source)
                 if networkCache?.key == key || roadGraphs.holds(key) { continue }
-                guard let bytes = try? rawNetwork(source: source) else { continue }
-                roadGraphs.parseAhead(key, bytes: bytes, nodeCount: source.nodeCount, modes: [])
+                let id = source.id, digest = source.contentDigest
+                roadGraphs.parseAhead(key, read: {
+                    reader(id).flatMap { SHA256.hash(data: $0).map({ String(format: "%02x", $0) }).joined() == digest ? $0 : nil }
+                }, checkedAt: stamp, nodeCount: source.nodeCount, modes: [])
             }
+        }
+    }
+
+    /// The railways of the first of `sources`, as many as are parsed at once within the road store's room, read, checked
+    /// against their digests and parsed side by side. An area that cannot be read is left out, for `network(source:)`
+    /// to meet as before; so is every one when the library changed meanwhile.
+    private func railwaysAhead(_ sources: [NetworkDataset]) throws -> [(RetainedRoadNetworkKey, RoadNetwork)] {
+        guard routingWorkers > 1, RoutingTuning.keepsReads, !RoutingTuning.verifies, let stamp = try? database.networkBytesStamp() else { return [] }
+        var batch: [(key: RetainedRoadNetworkKey, id: UUID, digest: String)] = [], seen = Set<RetainedRoadNetworkKey>(), nodes = 0
+        for source in sources where seen.insert(RetainedRoadNetworkKey(source)).inserted {
+            guard batch.isEmpty || (batch.count < routingWorkers * 4 && nodes + source.nodeCount <= RoadHolding.standard.parsedAheadNodes) else { break }
+            batch.append((RetainedRoadNetworkKey(source), source.id, source.contentDigest)); nodes += source.nodeCount
+        }
+        let reader = database.networkBytesReader
+        let parsed = try ParallelWork.orderedMap(batch, width: routingWorkers) { area -> RoadNetwork? in
+            guard let data = reader(area.id), SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == area.digest else { return nil }
+            return try? OSMNetworkParser.parse(data, includeTransportWays: area.key.includesTransportWays).railwaysOnly()
+        }
+        guard (try? database.networkBytesStamp()) == stamp else { return [] }
+        return zip(batch, parsed).compactMap { area, rails in
+            guard let rails else { return nil }
+            noteBytesVerified(area.key)
+            return (area.key, rails)
         }
     }
 
@@ -682,6 +732,7 @@ extension LibrarySession {
         progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) async throws -> [RecallRailLine] {
         // A store that holds no lines (a hosted pack) is not asked: the rides keep the names they have.
         let places = places?.forTransit
+        var railTrace = SnapshotStepTrace("rail rides")
         let workspace = try tripWorkspace(tripID: tripID)
         guard let analysis = workspace.analysis, !workspace.isAnalysisStale else { return [] }
         let byID = Dictionary(uniqueKeysWithValues: workspace.observations.map { ($0.id, $0) })
@@ -728,6 +779,7 @@ extension LibrarySession {
             else { continue }
             candidates.append((movement, first, last, options))
         }
+        railTrace.step("candidates (\(candidates.count) of \(analysis.movements.count) moves)")
         var lines: [RecallRailLine] = []
         // Each line's ride and ends, for the store's questions after the search (one per line, in order).
         var rides: [(ride: TransitLineMatcher.Ride, ends: [E7Point])] = []
@@ -776,6 +828,32 @@ extension LibrarySession {
         // A ride is looked for in its first choice of areas; one with no railway near both ends or none
         // fitting between them in those is looked for in the next. Only the first round counts as progress.
         var pending = Array(candidates.indices)
+        // The railways of the areas this search has read, kept for the groups that follow in it: rides in neighbouring
+        // regions are offered the same stored areas again and again, and each was read, checked and parsed anew each
+        // time. Only the railways, all a ride is routed on: a whole area's streets left room for few areas.
+        // Held only while the search runs and within the nodes the road store holds ahead; an area is taken again
+        // only while its checked bytes still stand for the library as it is (`bytesAlreadyVerified`).
+        var held: [RetainedRoadNetworkKey: RoadNetwork] = [:], heldOrder: [RetainedRoadNetworkKey] = []
+        var heldNodes = 0
+        let heldLimit = RoadHolding.standard.parsedAheadNodes
+        func keepHeld(_ key: RetainedRoadNetworkKey, _ rails: RoadNetwork) {
+            guard held[key] == nil, rails.nodes.count <= heldLimit else { return }
+            while heldNodes + rails.nodes.count > heldLimit, let oldest = heldOrder.first {
+                heldOrder.removeFirst()
+                heldNodes -= held.removeValue(forKey: oldest)?.nodes.count ?? 0
+            }
+            held[key] = rails; heldOrder.append(key); heldNodes += rails.nodes.count
+        }
+        func railsOfArea(_ source: NetworkDataset) throws -> RoadNetwork {
+            let key = RetainedRoadNetworkKey(source)
+            if let rails = held[key], bytesAlreadyVerified(key) { return rails }
+            let rails = try network(source: source).railwaysOnly()
+            if let old = held.removeValue(forKey: key) { heldNodes -= old.nodes.count; heldOrder.removeAll { $0 == key } }
+            keepHeld(key, rails)
+            return rails
+        }
+        func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+        var yieldNs: UInt64 = 0, aheadNs: UInt64 = 0, loadNs: UInt64 = 0, topologyNs: UInt64 = 0, routeNs: UInt64 = 0, judgeNs: UInt64 = 0, groupCount = 0
         for round in 0..<3 where !pending.isEmpty {
             var railed = Set<Int>()
             let groups = Dictionary(grouping: pending.filter { candidates[$0].options.count > round }) {
@@ -787,19 +865,43 @@ extension LibrarySession {
             for (position, key) in order.enumerated() {
                 // Each area's rides are a long stretch of work: a mode the owner saves meanwhile is let in
                 // between them, and what it changed is looked at again before the lines are written.
+                let yieldStart = now()
                 await Task.yield()
+                yieldNs += now() - yieldStart
                 guard let members = groups[key] else { continue }
-                parseRailAreasAhead(order[(position + 1)...].prefix(routingWorkers).compactMap { groups[$0]?.first.flatMap { candidates[$0].options[round] } })
+                let aheadStart = now()
+                // An area this group needs and nobody holds is read together with the next groups' areas, side by side.
+                let needed = groups[key]?.first.map { candidates[$0].options[round] } ?? []
+                if needed.contains(where: { held[RetainedRoadNetworkKey($0)] == nil }) {
+                    let upcoming = order[position...].flatMap { groups[$0]?.first.map { candidates[$0].options[round] } ?? [] }
+                    for (key, rails) in try railwaysAhead(upcoming.filter { held[RetainedRoadNetworkKey($0)] == nil }) { keepHeld(key, rails) }
+                }
+                aheadNs += now() - aheadStart
                 let group = members.map { candidates[$0] }
                 let groupStart = checked
                 defer { if round == 0 { checked = groupStart + group.count; progress?(checked, candidates.count) } }
                 try Task.checkCancellation()
-                guard let areas = group.first?.options[round], let datasetID = areas.first?.id,
-                      let network = try? (areas.count == 1 ? network(source: areas[0]) : RoadNetwork.railways(joining: areas.map { RoadNetwork.railways(joining: [try network(source: $0)]) }))
+                groupCount += 1
+                let loadStart = now()
+                guard let areas = group.first?.options[round], let datasetID = areas.first?.id else { continue }
+                // A plain loop, not `areas.map { try railsOfArea($0) }`: a closure that captures the held areas
+                // is refused on the actor ("sending 'held' risks causing data races") by Swift 6.4.
+                var joined: [RoadNetwork]? = []
+                if areas.count > 1 {
+                    for area in areas {
+                        guard let rails = try? railsOfArea(area) else { joined = nil; break }
+                        joined?.append(RoadNetwork.railways(joining: [rails]))
+                    }
+                }
+                guard let network = areas.count == 1 ? (try? railsOfArea(areas[0])) : joined.map({ RoadNetwork.railways(joining: $0) })
                 else { continue }
+                loadNs += now() - loadStart
+                let topologyStart = now()
                 let rails = TransportNetworkRouter.topology(in: network, mode: .rail)
                 guard !rails.ways.isEmpty else { continue }
                 let railNodes = Array(rails.nodes.values.map(\.coordinate))
+                topologyNs += now() - topologyStart
+                let routeStart = now()
                 func nearestRail(_ point: GeoCoordinate) -> Double {
                     railNodes.reduce(Double.infinity) { min($0, GeoMath.distance($1, point)) }
                 }
@@ -824,6 +926,9 @@ extension LibrarySession {
                         return (near, true, path)
                     }
                 }
+                routeNs += now() - routeStart
+                let judgeStart = now()
+                defer { judgeNs += now() - judgeStart }
                 for (offset, candidate) in group.enumerated() {
                     try Task.checkCancellation()
                     let near = routed[offset].near
@@ -889,6 +994,7 @@ extension LibrarySession {
             }
             pending = pending.filter { !railed.contains($0) }
         }
+        railTrace.step("areas (\(groupCount) groups): yield \(yieldNs / 1_000_000) ms, parse ahead \(aheadNs / 1_000_000) ms, network load \(loadNs / 1_000_000) ms, topology \(topologyNs / 1_000_000) ms, route \(routeNs / 1_000_000) ms, judge \(judgeNs / 1_000_000) ms; \(NetworkTakeTiming.line())")
         // A ride whose own photos are too few for a train, but which starts, with no stop, at a train photo
         // where a train ride found above ended, is that train going on; each one found may let the next in.
         var joined = true
@@ -913,6 +1019,7 @@ extension LibrarySession {
             try TransitLineMatcher.outcome(asked.ride, reader: reader, storeBuildID: places?.buildID ?? "",
                                       languages: AppLanguage.placeNameLanguages, width: rideWidth)
         }
+        railTrace.step("line names (\(rides.count) rides)")
         for (index, outcome) in outcomes.enumerated() {
             switch outcome {
             case .matched(let match)?: lines[index].line = match.label; lines[index].geometry = match.geometry
@@ -967,11 +1074,46 @@ extension LibrarySession {
                       TrackObservation(sourceID: UUID(), segmentID: "owner", timestamp: max(arrival, departure.addingTimeInterval(1)), coordinate: end, accuracyMeters: nil, origin: .photoGPS, sourcePath: "", id: UUID())]
         for dataset in datasets {
             try Task.checkCancellation()
-            guard let network = try? network(source: dataset),
-                  let path = (try? TransportNetworkRouter.candidates(in: network, mode: .rail, points: points, maximumSnapDistance: 1_000))?
-                    .min(by: { $0.distanceMeters < $1.distanceMeters }) else { continue }
+            let loadStart = DispatchTime.now().uptimeNanoseconds
+            let loaded = try? railwayArea(dataset)
+            RailwayPathTiming.add(load: DispatchTime.now().uptimeNanoseconds - loadStart)
+            guard let network = loaded else { continue }
+            let routeStart = DispatchTime.now().uptimeNanoseconds
+            let found = (try? TransportNetworkRouter.candidates(in: network, mode: .rail, points: points, maximumSnapDistance: 1_000))?
+                .min(by: { $0.distanceMeters < $1.distanceMeters })
+            RailwayPathTiming.add(route: DispatchTime.now().uptimeNanoseconds - routeStart)
+            guard let path = found else { continue }
             return path.geometry
         }
         return nil
+    }
+
+    /// The area as `network(source:)` gives it, kept for the next lines of the trip while its bytes' check stands (not read, hashed
+    /// and parsed again for each line).
+    private func railwayArea(_ source: NetworkDataset) throws -> RoadNetwork {
+        let key = RetainedRoadNetworkKey(source)
+        if bytesAlreadyVerified(key), let held = routingMemo.railAreas.use(key) { RailwayPathTiming.hit(); return held }
+        let network = try network(source: source)
+        if RoutingTuning.keepsReads { routingMemo.railAreas.keep(key, network, limit: RoadHolding.standard.parsedAheadNodes) }
+        return network
+    }
+}
+
+
+
+/// Where the lines drawn from the railways spend their time (TRAILBACK_RPC_TRACE or TRAILBACK_SNAPSHOT_TRACE), taken with `line()`.
+public enum RailwayPathTiming {
+    private static let on = ProcessInfo.processInfo.environment["TRAILBACK_SNAPSHOT_TRACE"] != nil || ProcessInfo.processInfo.environment["TRAILBACK_RPC_TRACE"] == "1"
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var loadNs: UInt64 = 0, routeNs: UInt64 = 0, loads = 0, hits = 0
+    static func add(load ns: UInt64) { guard on else { return }; lock.lock(); loadNs += ns; loads += 1; lock.unlock() }
+    static func add(route ns: UInt64) { guard on else { return }; lock.lock(); routeNs += ns; lock.unlock() }
+    static func hit() { guard on else { return }; lock.lock(); hits += 1; lock.unlock() }
+    public static func line() -> String {
+        guard on else { return "" }
+        lock.lock(); defer { lock.unlock() }
+        let text = "railways: \(loads) areas asked (\(hits) held), loading \(loadNs / 1_000_000) ms, routing \(routeNs / 1_000_000) ms"
+        loadNs = 0; routeNs = 0; loads = 0; hits = 0
+        return text
     }
 }

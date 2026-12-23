@@ -15,6 +15,17 @@ public final class WorldTimeZoneIndex: @unchecked Sendable {
     private let offsets: [Int]
     private let polygonStart: Int
     private let zones: [String]
+    /// Zones asked of the system so far and whether it knows them (`TimeZone(identifier:)` costs about 9 µs, so each is asked once).
+    /// Asked only for the few zones a lookup names, never for the whole list at start: on Windows that burst, beside other threads
+    /// using time zones, ended in heap corruption.
+    private var knownZones: [String: Bool] = [:]
+    private func systemKnows(_ identifier: String) -> Bool {
+        edgeLock.lock(); defer { edgeLock.unlock() }
+        if let known = knownZones[identifier] { return known }
+        let known = TimeZone(identifier: identifier) != nil
+        knownZones[identifier] = known
+        return known
+    }
     private let edgeLock = NSLock()
     /// A polygon's vertices with its edges listed by latitude band (1/64 degree, about 1.7 km), so one
     /// lookup visits only the edges near its own latitude. An edge is listed in every band it spans.
@@ -57,7 +68,9 @@ public final class WorldTimeZoneIndex: @unchecked Sendable {
         let metadata = try JSONDecoder().decode(Metadata.self, from: data[cursor..<(cursor + length)])
         cursor += length
         guard metadata.coordinateScale == 1_000_000, !metadata.zones.isEmpty, metadata.zones.count <= 4096,
-              metadata.zones.allSatisfy({ TimeZone(identifier: $0) != nil }),
+              // A system whose time zone data is older than the index (the ICU in a Swift toolchain, a distro's tzdata)
+              // may lack a zone the index names; those few are left out of answers, the index still reads.
+              metadata.zones.filter({ TimeZone(identifier: $0) == nil }).count <= 16,
               try integer(UInt32.self) == 16_200 else { throw Self.invalid }
         var cells: [[Int]] = []
         for _ in 0..<16_200 {
@@ -75,7 +88,8 @@ public final class WorldTimeZoneIndex: @unchecked Sendable {
         }
         guard offsets.last == data.count - cursor, cells.joined().allSatisfy({ $0 < count }) else { throw Self.invalid }
         self.data = data; self.cells = cells; self.offsets = offsets; polygonStart = cursor
-        zones = metadata.zones; version = metadata.version; sourceURL = metadata.source; license = metadata.license
+        zones = metadata.zones
+        version = metadata.version; sourceURL = metadata.source; license = metadata.license
     }
 
     /// Includes zones within the declared location uncertainty of a boundary.
@@ -113,7 +127,7 @@ public final class WorldTimeZoneIndex: @unchecked Sendable {
                 }
             }
         }
-        return result.sorted()
+        return result.filter { systemKnows($0) }.sorted()
     }
 
     private func contains(index: Int, longitude: Double, latitude: Double,

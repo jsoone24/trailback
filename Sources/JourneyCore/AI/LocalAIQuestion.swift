@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 
 /// One answer the app offers the local model. The app computes every choice; the model only picks.

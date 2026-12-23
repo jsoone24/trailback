@@ -1145,10 +1145,12 @@ public enum RecallConnectorBuilder {
     /// The records of a time-ordered stretch without jumps: a record is left out only when it has a
     /// neighbour within ten minutes and reaches every such neighbour faster than 70 m/s.
     static func joined(_ stretch: [TrackSample]) -> [Point] {
-        stretch.indices.filter { index in
-            let near = [index - 1, index + 1].filter { stretch.indices.contains($0) }
-                .map { $0 < index ? (stretch[$0], stretch[index]) : (stretch[index], stretch[$0]) }
-                .filter { $0.1.time.timeIntervalSince($0.0.time) <= 600 }
+        stretch.indices.filter { (index: Int) -> Bool in
+            let sides: [Int] = [index - 1, index + 1].filter { stretch.indices.contains($0) }
+            let pairs: [(TrackSample, TrackSample)] = sides.map { (side: Int) -> (TrackSample, TrackSample) in
+                side < index ? (stretch[side], stretch[index]) : (stretch[index], stretch[side])
+            }
+            let near = pairs.filter { (pair: (TrackSample, TrackSample)) -> Bool in pair.1.time.timeIntervalSince(pair.0.time) <= 600 }
             return near.isEmpty || near.contains { step($0.0, $0.1) }
         }.map { Point(time: stretch[$0].time, coordinate: stretch[$0].coordinate, record: true) }
     }

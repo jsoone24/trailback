@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Reads ordinary OSM XML bytes straight into an `OSMReader`, without the objects `XMLParser` makes for
 /// every element and attribute (the part of a road area's parse that took nearly all of its time).

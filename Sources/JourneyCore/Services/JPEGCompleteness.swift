@@ -1,5 +1,11 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 
 /// Structural completion only: ImageIO may decode a truncated JPEG without reporting an error.
 /// Follows T.81 Annex B marker lengths/stuffing, without decoding or asserting entropy integrity.
@@ -15,9 +21,23 @@ enum JPEGCompleteness {
     }
 
     static func check(_ url: URL) throws {
-        let handle = try FileHandle(forReadingFrom: url)
+        let handle = try WindowsFileGuard.readingHandle(url)
         defer { try? handle.close() }
-        var reader = Reader(handle: handle)
+        try check(Reader(read: { try handle.read(upToCount: 64 * 1024) }))
+    }
+
+    /// The same check over bytes already read.
+    static func check(_ data: Data) throws {
+        var offset = 0
+        try check(Reader(read: {
+            guard offset < data.count else { return Data() }
+            defer { offset = min(data.count, offset + 64 * 1024) }
+            return data.subdata(in: offset..<min(data.count, offset + 64 * 1024))
+        }))
+    }
+
+    private static func check(_ start: Reader) throws {
+        var reader = start
         guard try reader.byte() == 0xff, try reader.byte() == 0xd8 else { throw ReadError.invalid }
         var inScan = false, sawScan = false
         while true {
@@ -46,14 +66,14 @@ enum JPEGCompleteness {
     }
 
     private struct Reader {
-        let handle: FileHandle
+        let read: () throws -> Data?
         var buffer = Data()
         var offset = 0
 
         mutating func refill() throws {
             guard offset == buffer.count else { return }
             try Task.checkCancellation()
-            buffer = try handle.read(upToCount: 64 * 1024) ?? Data()
+            buffer = try read() ?? Data()
             offset = 0
             guard !buffer.isEmpty else { throw ReadError.incomplete }
         }

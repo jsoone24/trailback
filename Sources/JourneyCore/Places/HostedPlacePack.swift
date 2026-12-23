@@ -1,5 +1,11 @@
-import CryptoKit
+import Crypto
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// The place store's places and airports laid out as static files a host can serve with range requests,
@@ -186,9 +192,8 @@ public struct HostedPlacePack: Sendable, Equatable {
         try mapped {
             let source = HostedRoadPackFolder(folder)
             func whole(_ name: String) throws -> Data {
-                var info = stat()
-                guard stat(folder.appending(path: name).path, &info) == 0 else { throw OfflineRoadStore.Unavailable.missing }
-                return try source.read(name, 0..<Int(info.st_size))
+                guard let size = WindowsFileGuard.fileSize(atPath: folder.appending(path: name).path) else { throw OfflineRoadStore.Unavailable.missing }
+                return try source.read(name, 0..<Int(size))
             }
             let directory = try whole(directoryName)
             // The directory alone says which languages there are.

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// What tidying the library database did. Only data the app can make or fetch again is touched:
 /// road areas fetched for 동선 계산 move to the road cache beside the database, and route

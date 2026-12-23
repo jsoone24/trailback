@@ -202,6 +202,6 @@ enum RoadAccessDiskCache {
             walkingRings: summary.walkingRings.sorted())
         guard let data = try? JSONEncoder().encode(stored) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        try? ReplaceableFile.write(data, to: url)
     }
 }

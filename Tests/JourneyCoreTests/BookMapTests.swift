@@ -1,9 +1,18 @@
+#if canImport(PDFKit) && canImport(CoreText)
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(PDFKit)
 import PDFKit
+#endif
 import Testing
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import JourneyCore
 
 struct BookMapTests {
@@ -157,6 +166,15 @@ struct BookMapTests {
         let plain = try self.book(osm: false), plainPlan = try #require(plain.mapPlans.first)
         let plainPage = try text(plain, maps: [plainPlan.id: BookMapBackground(image: try picture(), frame: plainPlan.frame)])
         #expect(plainPage.text.contains("© Apple") && !plainPage.text.contains("OpenStreetMap"))
+    }
+
+    @Test func aPictureFromAnotherMapNamesItsOwnSource() throws {
+        // Off the Mac the screen draws the picture from OpenStreetMap tiles and says so.
+        let plain = try book(osm: false), plan = try #require(plain.mapPlans.first)
+        let osm = BookMapBackground(image: try picture(), frame: plan.frame, attribution: "OpenFreeMap © OpenMapTiles © OpenStreetMap contributors")
+        let page = try text(plain, maps: [plan.id: osm])
+        #expect(page.text.contains("지도: OpenFreeMap © OpenMapTiles © OpenStreetMap contributors"))
+        #expect(!page.text.contains("Apple"))
     }
 
     @Test func aMapWithoutItsPictureFallsBackToASchematicThatSaysSo() throws {
@@ -376,3 +394,5 @@ struct BookMapTests {
         #expect(BookMapPlan.budgeted([lines[1]], limit: BookMapPlan.dayPoints) == [lines[1]])
     }
 }
+
+#endif

@@ -1,6 +1,4 @@
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 extension LibrarySession {
     /// The trip's saved day records, plus an unsaved draft for every trip day in `days` that has photos
@@ -58,12 +56,16 @@ extension LibrarySession {
                                 contexts: [RecallPhotoEpisodeContext], areaNames: [String: OfflinePlaceNameSet.Entry] = [:],
                                 landmarks: RecallLandmarkVisitSet? = nil) throws -> [JournalCell] {
         let episodes = (try? RecallPhotoEpisodes.groups(photos, timeZoneID: tripZoneID, contexts: contexts, days: [day])) ?? []
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "ko_KR"); formatter.dateFormat = "HH:mm"
+        // "HH:mm" in the day's zone at that moment, by hand from a calendar kept for each zone: setting a DateFormatter's zone for
+        // every time rebuilt its ICU formatter each time (off the Mac that was most of a 20,000-photo book's first look).
+        var calendars: [String: Calendar] = [:]
         func clock(_ date: Date?) -> String {
             guard let date else { return "" }
-            formatter.timeZone = TimeZone(identifier: day.timeZoneID(at: date, fallback: tripZoneID)) ?? formatter.timeZone
-            return formatter.string(from: date)
+            let id = day.timeZoneID(at: date, fallback: tripZoneID)
+            var calendar = calendars[id] ?? Calendar(identifier: .gregorian)
+            if calendars[id] == nil { calendar.timeZone = TimeZone(identifier: id) ?? TimeZone(identifier: tripZoneID) ?? .current; calendars[id] = calendar }
+            let parts = calendar.dateComponents([.hour, .minute], from: date)
+            return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
         }
         var cells = episodes.map { episode -> JournalCell in
             let first = clock(episode.photos.first?.time), last = clock(episode.photos.last?.time)
@@ -240,7 +242,12 @@ extension LibrarySession {
             guard let photo = photos[id], let source = sources[photo.sourceID] else { return nil }
             return (photo, source)
         }
-        defer { ahead?.finish() }
+        defer {
+            ahead?.finish()
+            #if !canImport(ImageIO)
+            BookDecodedPhotos.clear()
+            #endif
+        }
         return try renderer.render { id in
             guard let photo = photos[id], let source = sources[photo.sourceID] else { throw BookExportError.unavailable }
             do {
@@ -283,30 +290,23 @@ extension LibrarySession {
             return try FileDigest.sha256(of: url)
         }
         let original = try SafePath.resolve(photo.relativePath, under: root)
-        guard FileManager.default.isReadableFile(atPath: original.path) else { throw BookExportError.unavailable }
+        guard WindowsFileGuard.isReadableFile(original) else { throw BookExportError.unavailable }
         try checkStop()
         guard try FileFingerprint.read(original) == photo.fingerprint else { throw BookExportError.changed }
         guard photo.fingerprint.bytes <= 512 * 1024 * 1024 else { throw BookExportError.image }
         let digest = try sha256(original)
         guard photo.contentDigest == nil || photo.contentDigest == digest else { throw BookExportError.changed }
         try checkStop()
-        guard let source = CGImageSourceCreateWithURL(original as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                // 2,560 px prints at about 300 dpi across an A4 page width, keeps a 16:9 photo above the
-                // low-resolution warning, and keeps a trip book a sane size.
-                kCGImageSourceThumbnailMaxPixelSize: 2560,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary), image.width > 0, image.height > 0 else { throw BookExportError.image }
+        // 2,560 px prints at about 300 dpi across an A4 page width, keeps a 16:9 photo above the
+        // low-resolution warning, and keeps a trip book a sane size.
+        guard let image = PhotoImageSource(url: original)?.thumbnail(maxPixelSize: 2560), image.width > 0, image.height > 0 else { throw BookExportError.image }
         try checkStop()
-        let bytes = NSMutableData()
-        guard let target = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else { throw BookExportError.image }
-        CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-        guard CGImageDestinationFinalize(target), bytes.length <= 16 * 1024 * 1024 else { throw BookExportError.image }
+        guard let data = PlatformImageEncoding.jpeg(image, quality: 0.85), data.count <= 16 * 1024 * 1024 else { throw BookExportError.image }
         try checkStop()
         guard try FileFingerprint.read(original) == photo.fingerprint, try sha256(original) == digest else { throw BookExportError.changed }
-        let data = bytes as Data
+        #if !canImport(ImageIO)
+        BookDecodedPhotos.put(photo.id, image)
+        #endif
         let asset = BookPhotoAsset(photoID: photo.id, originalSHA256: digest, jpegSHA256: AIContentDigest.sha256(data),
             width: image.width, height: image.height, matchedCatalogDigest: photo.contentDigest != nil)
         return (data, asset)
@@ -418,3 +418,15 @@ extension JournalSnapshot {
         return (ordered, selected, captions)
     }
 }
+
+#if !canImport(ImageIO)
+/// Off the Mac the book keeps each original's decoded 2,560 px picture until the renderer prints it, so the page image
+/// is made from those pixels and not from a second decoding of the JPEG made from them. Holds at most the photos read ahead.
+enum BookDecodedPhotos {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pictures: [UUID: RasterImage] = [:]
+    static func put(_ id: UUID, _ image: RasterImage) { lock.lock(); pictures[id] = image; lock.unlock() }
+    static func take(_ id: UUID) -> RasterImage? { lock.lock(); defer { lock.unlock() }; return pictures.removeValue(forKey: id) }
+    static func clear() { lock.lock(); pictures.removeAll(); lock.unlock() }
+}
+#endif

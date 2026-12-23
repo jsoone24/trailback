@@ -8,7 +8,8 @@ public struct PhotoRecord: Identifiable, Codable, Equatable, Sendable {
     public let metadata: PhotoMetadata
     public let previewIssue: String?
     public let contentDigest: String?
-    public var filename: String { URL(fileURLWithPath: relativePath).lastPathComponent }
+    /// `isDirectory:` is given so no stat of the path is made for each read (`photos.days` asked for it once per photo, and on Windows a stat opens the file).
+    public var filename: String { URL(fileURLWithPath: relativePath, isDirectory: false).lastPathComponent }
 
     public init(id: UUID, sourceID: UUID, relativePath: String, fingerprint: FileFingerprint, metadata: PhotoMetadata,
         previewIssue: String?, contentDigest: String?) {

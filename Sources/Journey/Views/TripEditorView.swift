@@ -40,7 +40,7 @@ struct TripDraft: Identifiable {
         existingTripID = existing?.trip.id; title = existing?.trip.title ?? ""
         self.start = existing?.trip.start ?? start; self.end = existing?.trip.end ?? end
         // A saved zone this system does not know would refuse every save, and nothing here can change it.
-        self.zone = [existing?.trip.timeZoneID, zone].compactMap { $0 }.first { TimeZone(identifier: $0) != nil } ?? TimeZone.current.identifier
+        self.zone = TripEditing.zone(saved: existing?.trip.timeZoneID, proposed: zone)
         startZone = periodZones?.start ?? self.zone; endZone = periodZones?.end ?? self.zone; localDays = periodZones != nil
         photoIDs = Set(existing?.trip.photoIDs ?? photos); sourceIDs = Set(existing?.trip.evidenceSourceIDs ?? sources)
     }
@@ -154,10 +154,7 @@ struct TripEditorView: View {
     }
     /// Beside the disabled save button: what is still missing.
     private var saveBlocker: String? {
-        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(localized: "이름 없음") }
-        if !periodEntered { return String(localized: "기간 없음") }
-        if end < start { return String(localized: "종료가 시작보다 빠름") }
-        return nil
+        TripEditing.saveBlocker(title: title, periodEntered: periodEntered, start: start, end: end)
     }
 
     private var startTimeZone: TimeZone { TimeZone(identifier: draft.startZone) ?? TimeZone(identifier: draft.zone) ?? .gmt }
@@ -207,13 +204,7 @@ struct TripEditorView: View {
     /// Where the suggested period came from, while it is still as suggested; otherwise how the days are
     /// counted, when the dates are read that way (the open trip, its days worked out).
     private var periodNote: String? {
-        let counting = draft.localDays ? String(localized: "날짜는 그날 있던 곳의 시각으로 세고, 사진마다 시간대는 자동으로 읽습니다.") : nil
-        guard let proposal = draft.periodProposal, start == draft.start, end == draft.end else { return counting }
-        switch proposal.basis {
-        case .photoClocks: return String(localized: "제안: 사진 \(String(describing: proposal.knownPhotoCount))장의 촬영 기간")
-        case .locationEvidence: return String(localized: "제안: 위치 기록 기간")
-        case .noKnownTimes, .rangeTooWide: return counting
-        }
+        TripEditing.periodNote(proposal: draft.periodProposal, asProposed: start == draft.start && end == draft.end, localDays: draft.localDays)
     }
 }
 

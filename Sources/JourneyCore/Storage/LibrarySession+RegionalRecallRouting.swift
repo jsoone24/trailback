@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 extension LibrarySession {
     /// Read-only preparation over all retained regional extracts. No source lookup,
@@ -16,8 +18,11 @@ extension LibrarySession {
         movements: Set<UUID>? = nil) throws -> RecallRegionalRoadRoutingPlan {
         try database.execute("BEGIN DEFERRED")
         do {
+            var trace = SnapshotStepTrace("regionalplan")
             let workspace = try tripWorkspace(tripID: tripID)
+            trace.step("workspace")
             let plan = try recallRoadRoutingPlan(workspace: workspace)
+            trace.step("road routing plan (\(plan.tasks.count) tasks)")
             guard let analysis = workspace.analysis else { throw LibraryError.temporal(String(localized: "먼저 이동 구간을 분석하세요.")) }
             let datasets = try networkDatasets()
             // Road data fetched area by area runs to hundreds of sets for a library of several trips.
@@ -26,6 +31,7 @@ extension LibrarySession {
             let pinned = try activeRecallPinnedRoutes(workspace: workspace)
             let preserved = Set(partitions.map(\.movementID)).union(pinned.map(\.movementID))
             let byID = Dictionary(uniqueKeysWithValues: workspace.observations.map { ($0.id, $0) })
+            trace.step("datasets \(datasets.count), partitions, pinned")
             let constraints = try PhotoTrackRouteConstraints(observations: workspace.observations)
             var extents: [UUID: NetworkCoverageExtent] = [:], warnings: [String] = []
             var verified = Set<UUID>(), missing = Set<UUID>(), blocked = Set<UUID>()
@@ -55,21 +61,24 @@ extension LibrarySession {
                 try verifyRoutingTrackSupport(points.filter { $0.origin.isTrackEvidence } + selection.supportingTrackPoints, verified: &verified)
                 routable.append((movement, points))
             }
-            // For a day, a photo or one move, an area whose saved bounds hold none of the moves is not
-            // read: checking every kept area's bytes would read the whole road cache for one hop.
-            let skipped: Set<UUID> = scopedIDs == nil ? [] : Set(datasets.filter { dataset in
+            trace.step("routable moves \(routable.count)")
+            // An area whose saved bounds hold none of the moves answers none of them, and is not read: checking every
+            // kept area's bytes would read the whole road cache, that of every other trip too.
+            let skipped = Set(datasets.filter { dataset in
                 guard let stored = dataset.coverageExtentV1, stored.isUsable else { return false }
                 return !routable.contains(where: { $0.points.allSatisfy { stored.contains($0.coordinate) } })
             }.map(\.id))
             // The areas' bytes are checked side by side first; each one's own check below then finds it done.
             if !routable.isEmpty { try checkNetworkBytesAhead(datasets.filter { !skipped.contains($0.id) }) }
+            trace.step("bytes checked ahead (\(datasets.count - skipped.count) of \(datasets.count) areas)")
             for dataset in datasets where !routable.isEmpty {
                 try Task.checkCancellation()
                 if skipped.contains(dataset.id) { continue }
                 do { extents[dataset.id] = try roadNetworkExtent(dataset: dataset) }
                 catch is CancellationError { throw CancellationError() }
-                catch { unjoinableAreas.insert(dataset.id); warnings.append(String(localized: "도로 자료 ‘\(String(describing: dataset.title))’를 검증하지 못해 제외했습니다. \(String(describing: error.localizedDescription))")) }
+                catch { unjoinableAreas.insert(dataset.id); warnings.append(Self.unreadableRoadWarning(dataset, error)) }
             }
+            trace.step("extents")
             func ranked(_ a: NetworkDataset, _ b: NetworkDataset) -> Bool {
                 let first = a.id == preferredDatasetID, second = b.id == preferredDatasetID
                 if first != second { return first }
@@ -78,7 +87,32 @@ extension LibrarySession {
             // A long hop may be matched over every stored area across its rectangle joined, named by the
             // area it would be matched on alone (or, held by none alone, the first of them in order).
             // An area that could not be read is joined to none.
-            let stored = RecallRegionalRoadSources.storedAreas(datasets.filter { !unjoinableAreas.contains($0.id) })
+            // A whole trip's joined areas are checked too before one is named, those skipped above among them: an
+            // area found unreadable is taken out and the hops are joined again without it.
+            var stored = RecallRegionalRoadSources.storedAreas(datasets.filter { !unjoinableAreas.contains($0.id) })
+            var toCheck = scopedIDs == nil && !routable.isEmpty ? skipped : []
+            while !toCheck.isEmpty {
+                var named = Set<UUID>()
+                for (_, points) in routable {
+                    try Task.checkCancellation()
+                    let lead = try RecallRegionalRoadSources.candidates(points: points, datasets: datasets,
+                        verifiedExtents: extents, preferredDatasetID: preferredDatasetID).first
+                    named.formUnion(RecallRegionalRoadSources.joined(points: points.map(\.coordinate), areas: stored, lead: lead))
+                }
+                let wanted = datasets.filter { toCheck.contains($0.id) && named.contains($0.id) }
+                toCheck.subtract(wanted.map(\.id))
+                try checkNetworkBytesAhead(wanted)
+                var unreadable = false
+                for dataset in wanted {
+                    try Task.checkCancellation()
+                    do { extents[dataset.id] = try roadNetworkExtent(dataset: dataset) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { unreadable = true; unjoinableAreas.insert(dataset.id); warnings.append(Self.unreadableRoadWarning(dataset, error)) }
+                }
+                guard unreadable else { break }
+                stored = RecallRegionalRoadSources.storedAreas(datasets.filter { !unjoinableAreas.contains($0.id) })
+            }
+            trace.step("joined areas checked")
             let byDataset = Dictionary(datasets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var joinedByMovement: [UUID: [UUID]] = [:], joinedFirst = Set<UUID>()
             for (movement, points) in routable {
@@ -95,6 +129,7 @@ extension LibrarySession {
                 if sources.isEmpty { missing.insert(movement.id) }
                 else { sourcesByMovement[movement.id] = sources }
             }
+            trace.step("sources per move")
             // All tasks share the same source priority, so process each dataset once
             // and reuse its mode indexes. Other covering sources remain retry choices.
             let leads = Set(joinedByMovement.values.compactMap(\.first))
@@ -118,12 +153,17 @@ extension LibrarySession {
         } catch { try? database.execute("ROLLBACK"); throw error }
     }
 
+    private static func unreadableRoadWarning(_ dataset: NetworkDataset, _ error: any Error) -> String {
+        String(localized: "도로 자료 ‘\(String(describing: dataset.title))’를 검증하지 못해 제외했습니다. \(String(describing: error.localizedDescription))")
+    }
+
     /// Every bounded slice rechecks the prepared scope before writing candidates.
     /// A newly saved manual partition invalidates this batch rather than rerouting it.
     /// With `joining` false, every hop is matched on this area alone (a trial of one file).
     public func proposeRegionalRecallRoadRoutes(plan: RecallRegionalRoadRoutingPlan, datasetID: UUID,
         tasks: [RecallRoadRoutingTask], joining: Bool = true) throws -> [RoadRouteProposal] {
         try Task.checkCancellation()
+        var timing = RoadMatchTiming.Lap()
         // Serialize snapshot validation and proposal writes with other library sessions.
         try database.execute("BEGIN IMMEDIATE")
         do {
@@ -152,6 +192,7 @@ extension LibrarySession {
             let asked = tasks.filter { current.contains($0.id) }
             let kept = try networkDatasets()
             var found: [String: RoadRouteProposal] = [:]
+            timing.lap("checks (workspace, datasets, plan)")
             let alone = asked.filter { joined[$0.id]?.first != true }
             for offset in stride(from: 0, to: alone.count, by: Self.roadBatchLimit) {
                 let slice = Array(alone[offset..<min(offset + Self.roadBatchLimit, alone.count)])
@@ -160,6 +201,7 @@ extension LibrarySession {
                     found[task.id] = proposal
                 }
             }
+            timing.lap("alone (\(alone.count) tasks)")
             // A hop no road can join in its photo times (the straight line alone is too fast) is not matched
             // again: no area would give it a road that fits. A road of the owner's mode for it is looked for
             // over the joined areas by `proposeOwnerRoad`.
@@ -212,9 +254,12 @@ extension LibrarySession {
                 }
             }
             let proposals = tasks.compactMap { found[$0.id] }
+            timing.lap("joined (\(groups.count) groups)")
             try Task.checkCancellation()
             try parseRoadsAhead(plan: plan, after: datasetID)
+            timing.lap("parse ahead call")
             try database.execute("COMMIT")
+            timing.lap("commit")
             return proposals
         } catch { try? database.execute("ROLLBACK"); throw error }
     }
@@ -909,5 +954,26 @@ extension LibrarySession {
         let index = try NetworkSnapper.Index(network: network, mode: mode, selection: .componentCoverage)
         if let at = joinedRoadCache.lastIndex(where: { $0.key == key }) { joinedRoadCache[at].indices[mode] = index }
         return (network, index, mainOnly)
+    }
+}
+
+/// The time the road matching of one analysis spends in each part of a proposal call, added up over its calls, for the trace.
+public final class RoadMatchTiming: @unchecked Sendable {
+    nonisolated(unsafe) private static var parts: [String: Double] = [:], calls = 0
+    private static let lock = NSLock()
+    struct Lap {
+        private var at = DispatchTime.now().uptimeNanoseconds
+        mutating func lap(_ name: String) {
+            let now = DispatchTime.now().uptimeNanoseconds
+            let key = name.split(separator: "(").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? name
+            RoadMatchTiming.lock.lock(); RoadMatchTiming.parts[key, default: 0] += Double(now - at) / 1e6
+            if key == "commit" { RoadMatchTiming.calls += 1 }
+            RoadMatchTiming.lock.unlock(); at = now
+        }
+    }
+    /// What was added up since the last report, as "calls N: part X ms, ...", and starts over.
+    public static func report() -> String {
+        lock.lock(); defer { lock.unlock(); parts = [:]; calls = 0 }
+        return "calls \(calls): " + parts.sorted { $0.key < $1.key }.map { "\($0.key) \(Int($0.value)) ms" }.joined(separator: ", ")
     }
 }

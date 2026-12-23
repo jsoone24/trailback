@@ -70,11 +70,23 @@ public enum JournalMarkdown {
     /// Bold, italic, code, links and autolinks, keeping every space and line break as typed.
     /// An image inside a sentence becomes a link to the file, since `Text` cannot draw it there.
     public static func inline(_ text: String) -> AttributedString {
+        #if !canImport(Darwin)
+        // Apple's Markdown parser is missing here; InlineMarkdown reads the same syntax.
+        var result = AttributedString()
+        for run in InlineMarkdown.runs(text) {
+            var piece = AttributedString(run.text)
+            if let link = run.link { piece.link = URL(string: link) }
+            if !run.style.isEmpty { piece[JournalInlineStyleAttribute.self] = run.style.rawValue }
+            result += piece
+        }
+        return result
+        #else
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false,
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         guard var parsed = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
         for run in parsed.runs { if let image = run.imageURL, run.link == nil { parsed[run.range].link = image } }
         return parsed
+        #endif
     }
 
     /// The words of a block as a printed page shows them: no `#`, `**`, `- [x]` or link targets.
@@ -122,3 +134,12 @@ public enum JournalMarkdown {
         return .listItem(marker: marker, depth: depth / 2, text: rest.trimmingCharacters(in: .whitespaces))
     }
 }
+
+#if !canImport(Darwin)
+/// Bold, italic, code and strikethrough off the Mac, where `inlinePresentationIntent` is missing:
+/// the raw value of `InlineMarkdown.Style`.
+public enum JournalInlineStyleAttribute: AttributedStringKey {
+    public typealias Value = Int
+    public static let name = "JourneyInlineStyle"
+}
+#endif

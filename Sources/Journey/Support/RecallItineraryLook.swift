@@ -24,14 +24,8 @@ enum RecallItineraryLook {
     /// The line of several legs shown as one (a ride): the least certain of theirs, so the line never reads
     /// surer than a part of it. Nil for no legs.
     static func weakest(_ looks: [RecallHopLook]) -> RecallHopLook? {
-        func rank(_ look: RecallHopLook) -> Int {
-            switch look {
-            case .unknown: 0
-            case .inferred: 1
-            case .observed: 2
-            }
-        }
-        return looks.min { rank($0) < rank($1) }
+        // The core's rule, as on every screen (`RecallHopLook.weakest`).
+        RecallHopLook.weakest(looks)
     }
 
     /// The rail's stroke: the map's line for the move, at the rail's own width.
@@ -47,16 +41,6 @@ enum RecallItineraryLook {
     /// the way, so it names no area around it: a move's context says its own title, else the time alone.
     static func galleryName(_ kind: RecallPhotoEpisode.Kind, inMove: Bool, placeHeadingAbove: Bool = false,
                             groupTitle: String? = nil, placeName: String? = nil, area: () -> String?) -> String? {
-        switch kind {
-        // The place's name stands right above, as the heading of its groups.
-        case _ where placeHeadingAbove: nil
-        // A move's context names its mode, not where the photos are: the area they were taken in, else the time alone.
-        case .context: groupTitle ?? (inMove ? nil : area().map(around))
-        case .humanPlace: placeName
-        // The area the photos were taken in, not a claim about a venue visited.
-        case .nearbyPhotos: inMove ? nil : area().map(around)
-        case .unlocated: nil
-        }
+        RecallWords.galleryName(kind, inMove: inMove, placeHeadingAbove: placeHeadingAbove, groupTitle: groupTitle, placeName: placeName, area: area)
     }
-    private static func around(_ area: String) -> String { String(localized: "\(String(describing: area)) 주변") }
 }

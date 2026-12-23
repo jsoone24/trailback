@@ -1,6 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 
 /// What the local vision model read in a landmark visit's photos: whether they show the landmark the
 /// footprints, time and positions suggested. Read once for a landmark and its photos and kept, with the
@@ -134,7 +132,7 @@ extension LibrarySession {
 
     /// The readings kept for a trip.
     public func landmarkVisitChecks(tripID: UUID) throws -> [LandmarkVisitCheck] {
-        try database.entities(Self.landmarkCheckKind, as: LandmarkVisitCheck.self).filter { $0.tripID == tripID }
+        try database.entities(Self.landmarkCheckKind, tripID: tripID, as: LandmarkVisitCheck.self)
     }
 
     func recordLandmarkVisitCheck(_ check: LandmarkVisitCheck) throws {
@@ -311,8 +309,8 @@ extension LibrarySession {
             guard order.count > 1, let value = sharpness[id] else { return 0.5 }
             return Double(order.firstIndex(of: value) ?? 0) / Double(order.count - 1)
         }
-        let ranked = first.map { ($0.0, $0.1 + 0.5 * sharpRank($0.0)) }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.uuidString < $1.0.uuidString }.map(\.0)
+        let scored: [(UUID, Double)] = first.map { (pair: (UUID, Double)) -> (UUID, Double) in (pair.0, pair.1 + 0.5 * sharpRank(pair.0)) }
+        let ranked: [UUID] = scored.sorted { (a: (UUID, Double), b: (UUID, Double)) -> Bool in a.1 != b.1 ? a.1 > b.1 : a.0.uuidString < b.0.uuidString }.map(\.0)
         var chosen: [UUID] = []
         for id in ranked where chosen.count < landmarkCheckPhotos {
             guard let time = photos[id]?.time else { continue }
@@ -325,19 +323,9 @@ extension LibrarySession {
 
     /// How sharp a preview is: the variance of its Laplacian at 128 pixels across. Higher is sharper.
     static func sharpness(_ data: Data) -> Double? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 128, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
+        guard let image = PhotoImageSource(data: data)?.thumbnail(maxPixelSize: 128) else { return nil }
         let width = image.width, height = image.height
-        guard width >= 3, height >= 3 else { return nil }
-        var pixels = [UInt8](repeating: 0, count: width * height)
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
+        guard width >= 3, height >= 3, let pixels = PlatformImageEncoding.gray(image) else { return nil }
         var sum = 0.0, squares = 0.0, count = 0.0
         for y in 1..<(height - 1) {
             for x in 1..<(width - 1) {

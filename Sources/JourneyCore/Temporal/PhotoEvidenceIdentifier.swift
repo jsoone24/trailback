@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 /// Versioned namespaces belong to the immutable evidence formats using this helper.
 enum PhotoEvidenceIdentifier {

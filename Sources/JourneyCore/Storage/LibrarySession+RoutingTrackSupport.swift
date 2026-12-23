@@ -44,6 +44,24 @@ extension LibrarySession {
         if let failure { throw failure }
     }
 
+    /// What a source was found to agree with: its row and every stored point, by this build of the app. Parsing is a function of the
+    /// bytes (checked against the row's SHA-256 on every read), the kind, title and id, so the same record means the same answer.
+    private func trackSupportRecord(_ source: EvidenceSource, own: [TrackObservation]) -> String {
+        "track-" + VerifiedPhotoEvidence.fingerprint(source: source, points: own)
+    }
+    private func trackSupportAgreed(_ record: String, of id: UUID) -> Bool {
+        if RoutingTuning.verifies { return false }
+        if verifiedTrackSupport[id] == record { return true }
+        guard VerifiedPhotoEvidence.recorded(sourceID: id, in: verifiedEvidenceDirectory) == record else { return false }
+        verifiedTrackSupport[id] = record
+        return true
+    }
+    private func trackSupportFound(_ record: String, of id: UUID) {
+        if verifiedTrackSupport.count >= 8 { verifiedTrackSupport.removeAll() }
+        verifiedTrackSupport[id] = record
+        VerifiedPhotoEvidence.record(record, sourceID: id, in: verifiedEvidenceDirectory)
+    }
+
     private func verifyRoutingTrackSupportInTurn(_ order:[UUID], verified:inout Set<UUID>) throws {
         let sources = try database.entities("evidenceSource",as:EvidenceSource.self)
         for id in order {
@@ -52,11 +70,15 @@ extension LibrarySession {
                   let raw = try rawEvidence(sourceID:id) else {
                 throw LibraryError.temporal(String(localized: "경로를 뒷받침하는 위치 기록 원문이 없습니다. 보관함 백업과 연결 자료를 확인하세요."))
             }
-            let parsed = try EvidenceImporter.parse(raw,kind:source.kind,title:source.title,sourceID:id)
             let stored = try database.trackPoints().filter { $0.sourceID == id }
-            guard parsed.points.count == source.pointCount,
-                  fingerprints(parsed.points) == fingerprints(stored) else {
-                throw Self.trackSupportMismatch
+            let record = trackSupportRecord(source, own: stored)
+            if !trackSupportAgreed(record, of: id) {
+                let parsed = try EvidenceImporter.parse(raw,kind:source.kind,title:source.title,sourceID:id)
+                guard parsed.points.count == source.pointCount,
+                      fingerprints(parsed.points) == fingerprints(stored) else {
+                    throw Self.trackSupportMismatch
+                }
+                trackSupportFound(record, of: id)
             }
             verified.insert(id)
         }
@@ -92,7 +114,16 @@ extension LibrarySession {
             }
             if stored == nil, !reads.isEmpty { stored = Result { try database.trackPoints() } }
             let storedPoints = try? stored?.get()
+            // A source already found to agree, with these very bytes and points, is not parsed again.
+            var records: [String] = [], agreed: [Bool] = []
+            for read in reads {
+                let own = storedPoints?.filter { $0.sourceID == read.source.id } ?? []
+                let record = trackSupportRecord(read.source, own: own)
+                records.append(record); agreed.append(storedPoints != nil && trackSupportAgreed(record, of: read.source.id))
+            }
+            let known = agreed, readList = reads
             func check(_ read: (source: EvidenceSource, raw: Data)) -> TrackSupportCheck {
+                if let at = readList.firstIndex(where: { $0.source.id == read.source.id }), known[at] { return .parsed(matches: true) }
                 do {
                     let parsed = try EvidenceImporter.parse(read.raw, kind: read.source.kind, title: read.source.title, sourceID: read.source.id)
                     guard let storedPoints else { return .parsed(matches: false) }
@@ -110,6 +141,7 @@ extension LibrarySession {
                 case .parsed(let matches):
                     if case .failure(let error)? = stored { throw error }
                     guard matches else { throw Self.trackSupportMismatch }
+                    if !known[index] { trackSupportFound(records[index], of: id) }
                 }
                 verified.insert(id)
             }

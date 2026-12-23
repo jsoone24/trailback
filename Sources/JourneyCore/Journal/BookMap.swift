@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// The part of the Earth a book map shows, in Web Mercator units of one whole world: `x` runs east
@@ -115,14 +117,24 @@ public struct BookMapPlan: Identifiable, Sendable {
 
     /// The printed colour as a Core Graphics colour in sRGB, the space the palette is computed in.
     /// (`CGColor(red:green:blue:alpha:)` is Generic RGB on macOS and would print every day lighter.)
+    /// The printed colour for the book's canvas: sRGB, the space the palette is computed in.
+    static func ink(_ stroke: BookRouteFigure.Stroke, day: Int?) -> BookInk {
+        let color = rgba(stroke, day: day)
+        return .srgb(color.red, color.green, color.blue, alpha: color.alpha)
+    }
+
+#if canImport(CoreGraphics)
     static func cgColor(_ stroke: BookRouteFigure.Stroke, day: Int?) -> CGColor {
         let color = rgba(stroke, day: day)
         return CGColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
     }
+    #endif
 
     /// The attribution printed under a map; under a schematic only the road data's credit remains.
-    func credits(hasBackground: Bool) -> String {
-        ((hasBackground ? [Self.appleCredit] : []) + (usesOpenStreetMap ? [String(localized: "경로 자료 \(String(describing: BookRouteFigure.osmCredit))")] : [])).joined(separator: "\n")
+    /// - Parameter background: the map picture's own credit when there is a picture (Apple Maps
+    ///   unless the picture names another source), nil without one.
+    func credits(background: String?) -> String {
+        ((background.map { [$0] } ?? []) + (usesOpenStreetMap ? [String(localized: "경로 자료 \(String(describing: BookRouteFigure.osmCredit))")] : [])).joined(separator: "\n")
     }
 }
 
@@ -131,7 +143,16 @@ public struct BookMapPlan: Identifiable, Sendable {
 public struct BookMapBackground: Sendable {
     public let image: Data
     public let frame: BookMapFrame
-    public init(image: Data, frame: BookMapFrame) { self.image = image; self.frame = frame }
+    /// The credit its map data asks for, printed under the map. Nil means Apple Maps (MapKit).
+    public let attribution: String?
+    public init(image: Data, frame: BookMapFrame, attribution: String? = nil) {
+        self.image = image; self.frame = frame; self.attribution = attribution
+    }
+    /// The line printed under a map drawn on this picture.
+    public var credit: String {
+        guard let attribution, !attribution.isEmpty else { return BookMapPlan.appleCredit }
+        return String(localized: "지도: \(String(describing: attribution))")
+    }
 }
 
 extension BookChapter {

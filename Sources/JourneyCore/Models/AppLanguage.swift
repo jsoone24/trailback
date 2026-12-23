@@ -2,8 +2,15 @@ import Foundation
 
 /// The language the app's text is shown in. Korean text is the key of every string; English comes
 /// from the app's `en.lproj` table. Where no English table is reachable (tests, tools), Korean.
+/// The language chosen by the program that hosts the core (trailbackd's `--language`), set before anything reads `AppLanguage`;
+/// without it the language is the system's, as the app's text tables allow.
+public enum AppLanguageOverride {
+    public nonisolated(unsafe) static var code: String?
+}
+
 public enum AppLanguage {
     public static let isEnglish: Bool = {
+        if let code = AppLanguageOverride.code { return code.lowercased().hasPrefix("en") }
         guard Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: "en") != nil
         else { return false }
         return Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true

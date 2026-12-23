@@ -243,6 +243,12 @@ struct PhotoZoomKeys: NSViewRepresentable {
             borderType: borderType, controlSize: .regular, scrollerStyle: scrollerStyle)
     }
     private var fit: CGFloat { PhotoZoomGeometry.fitMagnification(document: photo.frame.size, viewport: viewport) }
+    /// NSScrollView raises when the minimum is set above the maximum it still holds (a small photo in a big
+    /// window fits at more than the default maximum), so whichever bound moves away from the other goes first.
+    private func setMagnificationRange(_ range: ClosedRange<CGFloat>) {
+        if range.lowerBound > maxMagnification { maxMagnification = range.upperBound; minMagnification = range.lowerBound }
+        else { minMagnification = range.lowerBound; maxMagnification = range.upperBound }
+    }
     private var zoomRange: ClosedRange<CGFloat> { PhotoZoomGeometry.range(fit: fit, backingScale: backingScale) }
 
     /// A sharper image of the same photo swaps in place, at the same zoom and position.
@@ -266,7 +272,7 @@ struct PhotoZoomKeys: NSViewRepresentable {
         photo.quarterTurns = state.quarterTurns
         photo.setFrameSize(size)
         let range = zoomRange
-        minMagnification = range.lowerBound; maxMagnification = range.upperBound
+        setMagnificationRange(range)
         if refit || wasFit {
             self.magnification = range.lowerBound
         } else {
@@ -308,7 +314,7 @@ struct PhotoZoomKeys: NSViewRepresentable {
         super.setFrameSize(newSize)
         guard photo.image != nil else { return }
         let range = zoomRange
-        minMagnification = range.lowerBound; maxMagnification = range.upperBound
+        setMagnificationRange(range)
         if state.isFit || magnification < range.lowerBound { magnification = range.lowerBound }
         report()
     }

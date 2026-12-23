@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 import Testing
 @testable import JourneyCore
@@ -333,7 +335,7 @@ struct PlaceholderTimeRecoveryTests {
 }
 
 extension PlaceholderTimeQuarantineTests {
-    @Test func aStampedCopyOfTheTravellersPhotoGoesBackToItsDayAsAnEstimate() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func aStampedCopyOfTheTravellersPhotoGoesBackToItsDayAsAnEstimate() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         // A second person sent back the 15:00 photo of day one; it was saved with the others on day two.
         try SharedPhotoLibraryTests.writePhoto(f.source.appendingPathComponent("20006.jpg"), seed: 3, width: 1440, height: 960,

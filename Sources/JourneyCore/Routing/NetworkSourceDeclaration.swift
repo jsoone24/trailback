@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Self-declared metadata from a generated interchange file, always shown for
 /// user review. XML format does not establish an OSM origin or data license.
@@ -16,7 +19,7 @@ public struct NetworkSourceDeclaration: Sendable {
         guard let text = String(data: prefix, encoding: .utf8), !text.uppercased().contains("<!DOCTYPE"),
               !text.uppercased().contains("<!ENTITY") else { return nil }
         let reader = DeclarationReader()
-        let parser = XMLParser(data: prefix); parser.shouldResolveExternalEntities = false; parser.delegate = reader
+        let parser = XMLInput.parser(prefix); parser.shouldResolveExternalEntities = false; parser.delegate = reader
         _ = parser.parse()
         return reader.value
     }

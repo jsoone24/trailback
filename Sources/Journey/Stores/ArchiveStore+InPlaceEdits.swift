@@ -317,16 +317,9 @@ extension ArchiveStore {
     /// leaving out `excluding` (the photos being moved).
     func editSlotPoints(on day: TripRecallDay, excluding: Set<UUID>) -> (route: [EditSlot.Point], photos: [EditSlot.Point]) {
         guard let workspace = tripWorkspace else { return ([], []) }
-        let span = DateInterval(start: day.interval.start.addingTimeInterval(-3 * 3600), end: day.interval.end.addingTimeInterval(3 * 3600))
-        let away = mapAwayPhotoIDs.union(photoPlacementChoices.filter { $0.value == .hidden }.keys)
-        let photos = workspace.photos.compactMap { moment -> EditSlot.Point? in
-            guard !excluding.contains(moment.id), !away.contains(moment.id), let time = moment.time, span.contains(time),
-                  let coordinate = shownCoordinate(of: moment) ?? photoEstimates[moment.id] else { return nil }
-            return EditSlot.Point(time: time, coordinate: coordinate)
-        }
-        let track = workspace.observations.lazy.filter { $0.origin.isTrackEvidence && span.contains($0.timestamp) }
-            .map { EditSlot.Point(time: $0.timestamp, coordinate: $0.coordinate) }
-        return (Array(track) + photos, photos)
+        // The core's rule (`TimeChangeFollowUps.slotPoints`).
+        return TimeChangeFollowUps.slotPoints(on: day, workspace: workspace, excluding: excluding,
+            away: mapAwayPhotoIDs.union(photoPlacementChoices.filter { $0.value == .hidden }.keys), estimates: photoEstimates)
     }
     /// Where the traveller was at `time` on the open trip, without the photos being moved.
     func slotCoordinate(at time: Date, excluding: Set<UUID>) -> GeoCoordinate? {
@@ -387,25 +380,15 @@ extension ArchiveStore {
     /// What a photo's place was before a time edit: an estimate (the app's, or one the owner accepted),
     /// evidence (its own GPS, or a place the owner picked), or neither. Read before the write, since a
     /// reviewed estimate no longer holds once the time changed.
-    enum PlaceKind {
-        case estimated, recorded, none
-        init(_ basis: TripPhotoMoment.LocationBasis) {
-            switch basis {
-            case .reviewedEstimate: self = .estimated
-            case .embedded, .humanAnchor: self = .recorded
-            case .unknown: self = .none
-            }
-        }
-    }
+    typealias PlaceKind = TimeChangeFollowUps.PlaceKind
     func placeKinds(_ ids: [UUID]) -> [UUID: PlaceKind] {
-        let wanted = Set(ids)
-        return Dictionary(uniqueKeysWithValues: (tripWorkspace?.photos ?? []).filter { wanted.contains($0.id) }.map { ($0.id, PlaceKind($0.locationBasis)) })
+        TimeChangeFollowUps.placeKinds(ids, workspace: tripWorkspace)
     }
 
     /// After a time change: keep the photo in view (on its new day), then ask about its place and
     /// about the same camera's other photos. A move to another day is said before the question.
     func followTimeChange(of ids: [UUID], by delta: TimeInterval, oldDay: Int?, plainShift: Bool, places: [UUID: PlaceKind],
-                          placeQuestion: String = String(localized: "위치도 바뀐 시간에 맞춰 앞뒤 사진 사이로 옮길까요?")) {
+                          placeQuestion: String = TimeChangeFollowUps.placeQuestion) {
         guard let workspace = tripWorkspace, let first = ids.first else { return }
         let moved = Set(ids)
         let moments = workspace.photos.filter { moved.contains($0.id) }
@@ -424,51 +407,28 @@ extension ArchiveStore {
     /// only when every place it would replace is an estimate: evidence, and the owner's own choice, stay
     /// unless the owner says otherwise.
     private func offerPlaceFollowUp(for moments: [TripPhotoMoment], places: [UUID: PlaceKind], question: String) {
-        let moved = Set(moments.map(\.id))
-        var targets: [UUID: GeoCoordinate] = [:], recorded = false
-        // Each touched day's timed positions are gathered once, for all the photos moved onto it.
+        // The core's rule (`TimeChangeFollowUps.placeAsk`).
         let days = tripWorkspace.flatMap { try? recallDays(for: $0) } ?? []
-        var points: [Int: (route: [EditSlot.Point], photos: [EditSlot.Point])] = [:]
-        for moment in moments {
-            guard let time = moment.time, let day = days.first(where: { $0.contains(time) }) else { continue }
-            let dayPoints = points[day.number] ?? editSlotPoints(on: day, excluding: moved)
-            points[day.number] = dayPoints
-            guard let slot = EditSlot.slotCoordinate(at: time, route: dayPoints.route, photos: dayPoints.photos) else { continue }
-            let kind = places[moment.id] ?? .none
-            let far = shownCoordinate(of: moment).map { GeoMath.distance($0, slot) > 1_000 } ?? false
-            guard kind == .estimated || (far && kind == .recorded) else { continue }
-            if kind == .recorded { recorded = true }
-            targets[moment.id] = slot
-        }
-        guard let site = moments.first(where: { targets[$0.id] != nil })?.id else { return }
-        let places = targets.compactMapValues { coordinate in
-            (try? ManualPhotoAnchor(placeName: "", coordinate: coordinate, radiusMeters: nil, reason: String(localized: "바뀐 시간에 맞춰 앞뒤 사진 사이로 짐작한 위치"),
-                originalSHA256: nil, estimated: true)).map { PhotoPlaceSetting(anchor: $0) }
-        }
-        guard !places.isEmpty else { return }
-        let asked = places.count > 1 ? String(localized: "사진 \(String(describing: places.count))장의 \(String(describing: question))") : question
-        inPlaceEdits.offer(EditFollowUp(site: .photo(site), question: asked,
-            acceptTitle: String(localized: "맞추기"), declineTitle: String(localized: "그대로"), recommendsAccept: !recorded) { [weak self] undo in
-            self?.setPhotoPlaces(places, name: "위치 맞추기", undoManager: undo)
+        guard let ask = TimeChangeFollowUps.placeAsk(for: moments, places: places, days: days,
+                                                     points: { self.editSlotPoints(on: $0, excluding: $1) },
+                                                     estimates: photoEstimates, question: question) else { return }
+        let settings = ask.places
+        inPlaceEdits.offer(EditFollowUp(site: .photo(ask.site), question: ask.question,
+            acceptTitle: String(localized: "맞추기"), declineTitle: String(localized: "그대로"), recommendsAccept: ask.recommendsAccept) { [weak self] undo in
+            self?.setPhotoPlaces(settings, name: "위치 맞추기", undoManager: undo)
         })
     }
 
     /// 같은 카메라 사진 100장도 2시간 늦출까요? — the trip's other photos from the same camera and folder
     /// whose time is still the camera's, moved by the same amount.
     private func offerCameraFollowUp(for moved: Set<UUID>, site: UUID, by delta: TimeInterval) {
-        guard let workspace = tripWorkspace, let record = photo(site), let camera = record.metadata.camera, !camera.isEmpty else { return }
-        let others = workspace.photos.compactMap { moment -> UUID? in
-            guard !moved.contains(moment.id), moment.time != nil, isCameraTime(moment.id), let other = photo(moment.id),
-                  other.sourceID == record.sourceID, other.metadata.camera == camera else { return nil }
-            return moment.id
-        }
-        guard !others.isEmpty else { return }
-        let clocks = snapshot?.temporal
-        let settings = Dictionary(uniqueKeysWithValues: others.map { id in
-            (id, Optional(ClockParameters.shifted(clocks?.clockParameters(for: id), by: delta)))
-        })
-        inPlaceEdits.offer(EditFollowUp(site: .photo(site), question: String(localized: "같은 카메라 사진 \(String(describing: TripStatistics.grouped(others.count)))장도 \(String(describing: RecallShiftText.text(delta)))?"),
-            acceptTitle: String(localized: "모두 옮기기"), declineTitle: moved.count > 1 ? String(localized: "이 묶음만") : String(localized: "이 사진만"), recommendsAccept: true) { [weak self] undo in
+        guard let workspace = tripWorkspace else { return }
+        // The core's rule (`TimeChangeFollowUps.cameraAsk`).
+        guard let ask = TimeChangeFollowUps.cameraAsk(moved: moved, site: site, by: delta, workspace: workspace, record: { self.photo($0) },
+                                                      isCameraTime: { self.isCameraTime($0) }, clocks: snapshot?.temporal) else { return }
+        let settings = ask.settings
+        inPlaceEdits.offer(EditFollowUp(site: .photo(site), question: ask.question,
+            acceptTitle: ask.acceptTitle, declineTitle: ask.declineTitle, recommendsAccept: true) { [weak self] undo in
             self?.setCaptureTimes(settings, name: "같은 카메라 시간 바꾸기", undoManager: undo)
         })
     }
@@ -481,12 +441,11 @@ extension ArchiveStore {
     func changeClockZone(of photoID: UUID, to zoneID: String?, repeated: ClockParameters.RepeatedTime? = nil, undoManager: UndoManager?) {
         guard let record = photo(photoID) else { return }
         let current = inPlaceEdits.writtenClocks[photoID] ?? snapshot?.temporal.clockParameters(for: photoID)
-        guard current?.timeZoneID != zoneID || (repeated != nil && repeated != current?.repeatedTime) else { return }
-        let zoned = ClockParameters.zoned(current, zoneID)
-        let next = repeated.map { ClockParameters(timeZoneID: zoned.timeZoneID, repeatedTime: $0, offsetSeconds: zoned.offsetSeconds,
-            driftPPM: zoned.driftPPM, anchor: zoned.anchor) } ?? zoned
+        // The core's rule (`TimeChangeFollowUps.zonedClock`).
+        guard !TimeChangeFollowUps.keepsZone(current: current, zoneID: zoneID, repeated: repeated) else { return }
+        let next = TimeChangeFollowUps.zonedClock(of: record, current: current, zoneID: zoneID, repeated: repeated)
         // A wall time the zone skips (or no zone for a photo that recorded none) cannot be read.
-        guard (try? CameraClock.resolve(record.metadata, parameters: next))?.corrected != nil else {
+        guard let next else {
             status = String(localized: "이 시간대로는 사진의 촬영 시각을 읽을 수 없습니다. 다른 시간대를 고르세요."); return
         }
         let edit = inPlaceEdits.begin(photo: photoID)
@@ -497,42 +456,16 @@ extension ArchiveStore {
     }
 
     private func offerCameraZoneFollowUp(for record: PhotoRecord, zoneID: String?, repeated: ClockParameters.RepeatedTime) {
-        guard let camera = record.metadata.camera, !camera.isEmpty else { return }
-        let clocks = snapshot?.temporal
-        // Within the open trip, as the time-shift question is: a camera roll spanning other trips leaves
-        // their photos, which are not on screen and not recalculated, as they are.
+        // The core's rule (`TimeChangeFollowUps.cameraZoneAsk`), within the open trip as the time-shift question is: a camera
+        // roll spanning other trips leaves their photos, which are not on screen and not recalculated, as they are.
         let trip = tripWorkspace.map { Set($0.photos.map(\.id)) }
-        let others = photos.filter { other in
-            trip?.contains(other.id) != false && other.id != record.id && other.sourceID == record.sourceID && other.metadata.camera == camera && other.metadata.capturedAt != nil
-                && clocks?.clockParameters(for: other.id)?.timeZoneID != zoneID
-                && clocks?.clockParameters(for: other.id)?.reportedCaptureTime == nil && clocks?.clockParameters(for: other.id)?.estimatedCaptureTime == nil
-        }
-        var settings: [UUID: ClockParameters?] = [:]
-        for other in others {
-            let current = clocks?.clockParameters(for: other.id), zoned = ClockParameters.zoned(current, zoneID)
-            let next = ClockParameters(timeZoneID: zoned.timeZoneID, repeatedTime: repeated, offsetSeconds: zoned.offsetSeconds,
-                driftPPM: zoned.driftPPM, anchor: zoned.anchor)
-            if (try? CameraClock.resolve(other.metadata, parameters: next))?.corrected != nil { settings[other.id] = next }
-        }
-        guard !settings.isEmpty else { return }
-        let zone = zoneID.map { PhotoInfoText.zoneName($0, at: Date()) } ?? String(localized: "사진에 기록된 시간대")
-        inPlaceEdits.offer(EditFollowUp(site: .inspector(record.id), question: String(localized: "같은 카메라 사진 \(String(describing: TripStatistics.grouped(settings.count)))장도 \(String(describing: zone))로 읽을까요?"),
-            acceptTitle: String(localized: "모두 바꾸기"), declineTitle: String(localized: "이 사진만"), recommendsAccept: true) { [weak self] undo in
+        guard let ask = TimeChangeFollowUps.cameraZoneAsk(record: record, zoneID: zoneID, repeated: repeated, photos: photos,
+                                                          tripPhotoIDs: trip, clocks: snapshot?.temporal) else { return }
+        let settings = ask.settings
+        inPlaceEdits.offer(EditFollowUp(site: .inspector(record.id), question: ask.question,
+            acceptTitle: ask.acceptTitle, declineTitle: ask.declineTitle, recommendsAccept: true) { [weak self] undo in
             self?.setCaptureTimes(settings, name: "같은 카메라 시간대 바꾸기", undoManager: undo)
         })
     }
 }
 
-/// "2시간 늦출까요" / "30분 앞당길까요": how far a time moved, in the owner's words.
-enum RecallShiftText {
-    static func text(_ seconds: TimeInterval) -> String {
-        let minutes = Int((abs(seconds) / 60).rounded())
-        let days = minutes / 1440, hours = minutes % 1440 / 60, rest = minutes % 60
-        var parts: [String] = []
-        if days > 0 { parts.append(AppLanguage.days(days)) }
-        if hours > 0 { parts.append(String(localized: "\(String(describing: hours))시간")) }
-        if rest > 0 || parts.isEmpty { parts.append(minutes == 0 ? String(localized: "\(String(describing: Int(abs(seconds).rounded())))초") : String(localized: "\(String(describing: rest))분")) }
-        let span = parts.joined(separator: " ")
-        return seconds > 0 ? String(localized: "\(String(describing: span)) 늦출까요") : String(localized: "\(String(describing: span)) 앞당길까요")
-    }
-}

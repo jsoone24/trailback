@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 extension LibrarySession {
     public func transitDatasets() throws -> [TransitDataset] { try database.entities("transitDataset", as: TransitDataset.self) }

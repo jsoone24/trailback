@@ -55,7 +55,7 @@ extension LibrarySession {
         guard !data.isEmpty, data.count <= JournalAttachment.maximumBytes else { throw Self.attachmentTooLarge }
         let id = "\(UUID().uuidString).\(ext)"
         try FileManager.default.createDirectory(at: journalAttachmentsDirectory, withIntermediateDirectories: true)
-        try data.write(to: journalAttachmentsDirectory.appendingPathComponent(id), options: .atomic)
+        try ReplaceableFile.write(data, to: journalAttachmentsDirectory.appendingPathComponent(id))
         return id
     }
 

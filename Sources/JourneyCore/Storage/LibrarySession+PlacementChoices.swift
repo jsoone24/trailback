@@ -60,4 +60,21 @@ extension LibrarySession {
         let record = PhotoPlacementChoice(tripID: tripID, photoID: photoID, choice: choice ?? .estimate, decidedAt: Date())
         try database.insert(record, id: UUID(), kind: "photoPlacementChoice")
     }
+
+    /// The same decision for several photos at once: the trip is read once and the records are written in one commit
+    /// (`choosePhotoPlacement` reads the trip's whole revision for every photo, which is seconds for a trip of 20,000).
+    public func choosePhotoPlacements(tripID: UUID, photoIDs: [UUID], choice: PhotoPlacementChoice.Choice?) throws {
+        guard !photoIDs.isEmpty else { return }
+        guard let trip = try database.latestTripRevision(tripID: tripID)?.trip else { throw LibraryError.temporal(String(localized: "이 여행의 사진이 아닙니다.")) }
+        let members = Set(trip.photoIDs)
+        guard photoIDs.allSatisfy(members.contains) else { throw LibraryError.temporal(String(localized: "이 여행의 사진이 아닙니다.")) }
+        let now = Date()
+        try database.execute("BEGIN IMMEDIATE")
+        do {
+            for photoID in photoIDs {
+                try database.insert(PhotoPlacementChoice(tripID: tripID, photoID: photoID, choice: choice ?? .estimate, decidedAt: now), id: UUID(), kind: "photoPlacementChoice")
+            }
+            try database.execute("COMMIT")
+        } catch { try? database.execute("ROLLBACK"); throw error }
+    }
 }

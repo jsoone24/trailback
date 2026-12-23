@@ -2,7 +2,7 @@ import Foundation
 
 extension LibrarySession {
     public func flightTicketNotes(tripID: UUID) throws -> [FlightTicketNote] {
-        let history = try database.entities("flightTicketNote", as: FlightTicketNote.self).filter { $0.tripID == tripID }
+        let history = try database.entities("flightTicketNote", tripID: tripID, as: FlightTicketNote.self)
         let replaced = Set(history.compactMap(\.supersedesID))
         return history.reversed().filter { !replaced.contains($0.id) }
     }

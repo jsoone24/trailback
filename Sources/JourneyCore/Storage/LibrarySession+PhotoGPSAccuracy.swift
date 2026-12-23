@@ -17,7 +17,7 @@ extension LibrarySession {
         guard (1...256 * 1024 * 1024).contains(photo.fingerprint.bytes) else {
             throw LibraryError.temporal(String(localized: "위치 정확도 확인은 256 MiB 이하 사진을 지원합니다."))
         }
-        let file = try FileHandle(forReadingFrom: original)
+        let file = try WindowsFileGuard.readingHandle(original)
         defer { try? file.close() }
         try Task.checkCancellation()
         guard let bytes = try file.read(upToCount: photo.fingerprint.bytes + 1),

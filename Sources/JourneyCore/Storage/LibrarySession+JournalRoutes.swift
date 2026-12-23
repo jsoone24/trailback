@@ -238,7 +238,7 @@ extension LibrarySession {
     }
     func journalObservationProvenance(_ points: [TrackObservation],
         knownSources: [EvidenceSource]? = nil) throws -> (digests:[String:String],mapPlaces:[PhotoMapPlaceReference]) {
-        let sources = try knownSources ?? temporalSnapshot(includePhotoGPS: true).sources
+        let sources = try knownSources ?? evidenceSourceRecords()
         var digests: [String: String] = [:]
         var places:[PhotoMapPlaceReference] = []
         for id in Set(points.map(\.sourceID)) {

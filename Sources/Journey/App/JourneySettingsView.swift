@@ -203,17 +203,7 @@ struct JourneySettingsView: View {
     }
     /// What happens when the chosen model cannot be used: nothing is read, and another model is never
     /// picked on the owner's behalf.
-    private var modelNotice: String? {
-        guard let installed = visionModels else {
-            return String(localized: "Ollama가 실행 중이 아니어서 설치된 모델을 확인하지 못했습니다. 그동안 사진 장면은 읽지 않습니다.")
-        }
-        let model = chosenModel.isEmpty ? LocalPhotoPlaceJudge.defaultModel : chosenModel
-        guard !installed.contains(model) else { return nil }
-        if !chosenModel.isEmpty, installed.contains(LocalPhotoPlaceJudge.defaultModel) {
-            return String(localized: "\(String(describing: chosenModel)) 모델이 설치되어 있지 않아 \(String(describing: LocalPhotoPlaceJudge.defaultModel)) 모델로 읽습니다.")
-        }
-        return String(localized: "\(String(describing: model)) 모델이 이 Mac에 없어 사진 장면을 읽지 않습니다. Ollama에 설치하거나 위에서 설치된 다른 모델을 고르세요.")
-    }
+    private var modelNotice: String? { LocalAISettingsText.modelNotice(installed: visionModels, chosen: chosenModel) }
 
     /// One kept file, read-only: the areas are cleared together above.
     private func row(_ area: RetainedNetworkSummary) -> some View {
@@ -269,20 +259,12 @@ struct JourneySettingsView: View {
         catch { failure = OwnerErrorText(error) }
     }
 
-    /// Which offline map is in use, read off the main thread: opening one reads its drive.
+    /// Which offline map is in use, read off the main thread: opening one reads its drive (the core's `OfflineMapSettings`).
     private func loadOfflineStores() async {
         let chosen = offlineStorePath
         let (summary, choices) = await Task.detached(priority: .utility) { () -> (String, [OfflineStoreChoice]) in
-            let known = OfflineRoadStore.knownLocations()
-            let choices = known.map(OfflineStoreChoice.init)
-            guard !known.isEmpty else { return (String(localized: "만들어 두지 않음"), choices) }
-            let ordered = chosen.isEmpty ? known : [URL(fileURLWithPath: chosen)] + known.filter { $0.path != chosen }
-            var problem: OfflineRoadStore.Unavailable?
-            for url in ordered {
-                do { return (Self.summary(of: try OfflineRoadStore.open(url)), choices) }
-                catch { problem = problem ?? (error as? OfflineRoadStore.Unavailable) ?? .io }
-            }
-            return (Self.summary(of: problem ?? .missing), choices)
+            let found = OfflineMapSettings.roadSummary(chosen: chosen)
+            return (found.summary, found.choices.map { OfflineStoreChoice(path: $0.path, label: $0.label) })
         }.value
         offlineSummary = summary
         offlineStores = choices
@@ -290,49 +272,8 @@ struct JourneySettingsView: View {
 
     /// Which place store is in use, read off the main thread like the offline map.
     private func loadPlaceStores() async {
-        // A launch that goes without the stores does not ask about the chosen one either.
-        let chosen = OfflineStoreAccess.launchedWithoutStores ? "" : placeStorePath
-        placeSummary = await Task.detached(priority: .utility) { () -> String in
-            let known = OfflinePlaceStore.knownLocations()
-            // None was ever made or chosen for this Mac: said as for the offline map, not as a drive that is not connected.
-            guard !known.isEmpty || !chosen.isEmpty else { return String(localized: "만들어 두지 않음") }
-            let ordered = chosen.isEmpty ? known : [URL(fileURLWithPath: chosen)] + known.filter { $0.path != chosen }
-            var problem: OfflineRoadStore.Unavailable?
-            for url in ordered {
-                do {
-                    let store = try OfflinePlaceStore.open(url)
-                    return Self.summary(osmBase: store.osmBase, bytes: store.sizeBytes)
-                } catch {
-                    let reason: OfflineRoadStore.Unavailable = switch error as? OfflinePlaceStore.Unavailable {
-                    case .missing: .missing
-                    case .permission: .permission
-                    case .incomplete: .incomplete
-                    default: .io
-                    }
-                    problem = problem ?? reason
-                }
-            }
-            return Self.summary(of: problem ?? .missing)
-        }.value
-    }
-
-    /// "사용 중 · 2025-01-01 자료 · 12GB"
-    nonisolated private static func summary(of store: OfflineRoadStore) -> String {
-        summary(osmBase: store.osmBase, bytes: store.sizeBytes)
-    }
-    nonisolated private static func summary(osmBase: String, bytes: Int64) -> String {
-        let date = osmBase.count >= 10 ? String(localized: " · \(String(osmBase.prefix(10))) 자료") : ""
-        let size = Double(bytes) / 1e9
-        let sizeText = size >= 10 ? String(format: "%.0fGB", size) : String(format: "%.1fGB", size)
-        return String(localized: "사용 중\(String(describing: date)) · \(String(describing: sizeText))")
-    }
-    nonisolated private static func summary(of problem: OfflineRoadStore.Unavailable) -> String {
-        switch problem {
-        case .missing: String(localized: "연결되지 않음")
-        case .permission: String(localized: "읽기 허용 필요 · 시스템 설정 › 개인정보 보호 및 보안 › 파일 및 폴더")
-        case .incomplete: String(localized: "만들기가 끝나지 않음")
-        case .notAStore, .io: String(localized: "읽을 수 없음")
-        }
+        let chosen = placeStorePath
+        placeSummary = await Task.detached(priority: .utility) { OfflineMapSettings.placeSummary(chosen: chosen) }.value
     }
 
     private func measureCaches() async {
@@ -345,12 +286,4 @@ struct JourneySettingsView: View {
 private struct OfflineStoreChoice: Identifiable, Sendable {
     let path: String, label: String
     var id: String { path }
-    init(_ url: URL) {
-        path = url.path
-        let folder = url.deletingLastPathComponent()
-        let parts = folder.pathComponents
-        if url.path == OfflineRoadStore.macLocation.path { label = String(localized: "이 Mac") }
-        else if parts.count >= 3, parts[1] == "Volumes" { label = parts.count > 3 ? "\(parts[2]) › \(folder.lastPathComponent)" : parts[2] }
-        else { label = (folder.path as NSString).abbreviatingWithTildeInPath }
-    }
 }

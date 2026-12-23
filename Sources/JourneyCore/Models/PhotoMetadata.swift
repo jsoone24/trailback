@@ -24,7 +24,14 @@ public struct PhotoMetadata: Codable, Equatable, Sendable {
         return abs(latitude) < 0.000_01 && abs(longitude) < 0.000_01
     }
     public var dayKey: String? { Self.captureDay(capturedAt) }
-    public var provenance: String { "Embedded metadata · Image I/O" }
+    /// What read the photo's own metadata: Image I/O on the Mac, the core's own reader elsewhere.
+    public var provenance: String {
+        #if canImport(ImageIO)
+        "Embedded metadata · Image I/O"
+        #else
+        "Embedded metadata"
+        #endif
+    }
 
     public static func captureDay(_ timestamp: String?) -> String? {
         guard let timestamp else { return nil }

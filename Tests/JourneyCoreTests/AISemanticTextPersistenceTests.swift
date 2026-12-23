@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import JourneyCore
 
+#if !os(Windows)
 struct AISemanticTextPersistenceTests {
     private func querySetup(_ fixture: ArchiveFixture, endpoint: URL) async throws -> (LibrarySession, AISemanticTextInput, AIPreparedSemanticTextRequest, OllamaCapabilityReport) {
         let library = try LibrarySession.create(at: fixture.library, title: "Authored semantic transport")
@@ -141,6 +142,8 @@ struct AISemanticTextPersistenceTests {
     }
 
     @Test func cancellingAfterServerReceivesBodyRetainsClaimAndCannotReplayAsUnsent() async throws {
+        // The server holds its answer on purpose; a loaded machine must not let the request limit pass first.
+        OllamaPreparedCall.longestWaitForTests = 600
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let server = try LoopbackHTTPFixture(reply: LoopbackHTTPFixture.response(response()), holdResponses: true)
         defer { server.stop() }
@@ -211,3 +214,4 @@ struct AISemanticTextPersistenceTests {
         #expect(try await library.aiSemanticTextSnapshot().state(for: job.id) == .queued)
     }
 }
+#endif

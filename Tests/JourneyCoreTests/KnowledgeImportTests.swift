@@ -54,6 +54,7 @@ struct KnowledgeImportTests {
         #expect(try await session.knowledgeImportRaw(importID: record.id) == Data(html.utf8))
         #expect(try await session.temporalSnapshot().points.isEmpty)
     }
+#if !os(Windows)
     @Test func externalEntitiesUnsafeLinksInvalidEncodingAndLimitsRejectBeforeCapture() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let session = try LibrarySession.create(at: fixture.library, title: "Import rejection")
@@ -69,6 +70,7 @@ struct KnowledgeImportTests {
         #expect(try await session.knowledgeSnapshot().captures.isEmpty)
         #expect(try await session.knowledgeImports().isEmpty)
     }
+#endif
     @Test func failedBatchRollsBackAndRetainedRawTamperingIsDetected() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let session = try LibrarySession.create(at: fixture.library, title: "Atomic batch")

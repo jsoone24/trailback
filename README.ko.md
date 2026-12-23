@@ -2,13 +2,17 @@
 
 여행 사진을 폴더째 불러오면 Trailback이 촬영 시각과 위치를 바탕으로 하루씩 이동 경로를 그립니다. 지도에서 사진을 찍은 곳을 짚어 보고, 잘못 추정한 구간을 고치거나 사진 사이에 여행기를 써 보세요. 원본 사진은 그대로 둡니다.
 
-[Mac용 다운로드](#내려받기) · [첫 여행 만들기](#쓰는-법) · [개인정보](#개인정보) · [English](README.md)
+[내려받기](#내려받기) · [첫 여행 만들기](#쓰는-법) · [개인정보](#개인정보) · [English](README.md)
 
 ![여행 전체 지도에 표시한 자동차 경로, 곡선으로 그린 항공편과 주요 촬영지](screenshots/trip-map.jpg)
 
 ![하루 지도 옆에 촬영 순서대로 정리한 사진과 이동 기록](screenshots/day-map.jpg)
 
 ## 내려받기
+
+Mac, Windows, Linux에서 쓸 수 있습니다. 아래 사용법은 Mac 앱을 기준으로 적었습니다. Windows와 Linux에서는 ⌘ 대신 Ctrl을 누르세요.
+
+### Mac
 
 **v1.0 DMG는 macOS 14 이상을 실행하는 Apple Silicon Mac 전용입니다.** Intel Mac에서는 실행되지 않습니다. [1.0 릴리스](https://github.com/jsoone24/trailback/releases/tag/v1.0)에서 **`Trailback-1.0.dmg`**만 받으세요. 도로와 장소 데이터는 기본 설정에서 필요한 부분만 자동으로 받습니다.
 
@@ -17,6 +21,14 @@
 3. 경고가 뜨면 **완료**를 누르세요. 다운로드한 파일의 출처를 확인하고 신뢰할 때만 **시스템 설정 → 개인정보 보호 및 보안**에서 Trailback 옆의 **그래도 열기**를 누르고 확인합니다.
 
 앱은 Mac의 언어 설정에 따라 한국어나 영어로 표시됩니다. Trailback의 언어만 바꾸려면 **시스템 설정 → 일반 → 언어 및 지역 → 응용 프로그램**에서 선택하세요.
+
+### Windows와 Linux
+
+0.1.0은 Windows 10·11과 Linux(deb, rpm, AppImage)용 첫 버전입니다. [0.1.0 릴리스](https://github.com/jsoone24/trailback/releases/tag/v0.1.0-windows-linux)에서 받으세요.
+
+Windows 설치 파일에는 코드 서명이 없어 SmartScreen 경고가 뜰 수 있습니다. 파일의 출처를 신뢰한다면 **추가 정보 → 실행**을 누르세요.
+
+큰 여행의 길찾기는 Windows에서 10분 넘게 걸릴 수 있습니다. [설치 방법, Mac 앱과 다른 점, 알려진 한계](docs/WINDOWS_LINUX.ko.md)를 확인하세요.
 
 ## 쓰는 법
 
@@ -52,6 +64,7 @@
 | 서비스 | 언제 연결하나요? | 서비스에서 알 수 있는 정보 |
 |---|---|---|
 | Apple 지도 | 지도 배경과 PDF에 넣을 지도를 불러올 때 | 화면이나 책에 표시할 지역. 이전 버전에서 Apple 검색을 허용한 여행은 검색어와 화면에 보이는 지역도 보냅니다. |
+| OpenFreeMap | Windows와 Linux에서 Apple 지도 대신 지도 배경과 PDF에 넣을 지도를 불러올 때 | IP 주소와 화면이나 책에 표시할 지역 |
 | GitHub Releases | 필요한 도로·장소 데이터가 Mac에 없을 때. 기본 설정에서는 자동으로 받습니다. | IP 주소, 요청한 파일과 범위. 이를 바탕으로 여행한 지역과 표시 언어를 짐작할 수 있습니다. |
 | OpenStreetMap 공개 서버(Overpass) | 도로 데이터가 부족하고 사용자가 전송에 동의했을 때 | 사진 사이의 이동 구간을 수백 m에서 1.5km까지 넓힌 위도·경도 범위 |
 
@@ -99,9 +112,10 @@
 - 카메라 시계 충돌 비교 화면 (지금은 사진마다 시간 바꾸기만)
 - 패널 끌어서 배치, 링크·북마크 자료 수집
 - 여행 계획
-- Windows판 (Mac판 1.0 뒤)
 
 ## 빌드와 실행
+
+Windows와 Linux는 [docs/WINDOWS_LINUX.ko.md](docs/WINDOWS_LINUX.ko.md#빌드)를 보세요. 아래는 Mac 앱을 빌드하는 방법입니다.
 
 최소 배포 대상은 macOS 14입니다. 빌드에는 Xcode 26 이상(macOS 26 SDK, Swift 6)이 필요합니다. Xcode 27.3, Swift 6.4.4에서 확인했습니다.
 
@@ -122,4 +136,4 @@ swift test
 
 ## 라이선스
 
-코드는 MIT 라이선스입니다([LICENSE](LICENSE)). 누구나 쓰고 고치고 다시 배포할 수 있습니다. 번들된 글꼴·시간대 경계·공항 자료와 OpenStreetMap 자료(© OpenStreetMap contributors, ODbL)의 출처와 조건은 [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md)에 있습니다.
+코드는 MIT 라이선스입니다([LICENSE](LICENSE)). 누구나 쓰고 고치고 다시 배포할 수 있습니다. 번들된 글꼴·시간대 경계·공항 자료와 OpenStreetMap 자료(© OpenStreetMap contributors, ODbL)의 출처와 조건은 [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md)에 있습니다. Windows·Linux 패키지에 든 구성요소는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.

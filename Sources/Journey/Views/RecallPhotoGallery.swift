@@ -60,13 +60,9 @@ struct RecallPhotoGallery: View {
     /// The group's one line: its place and the time it spans, such as "해돋이 언덕 · 09:12–10:40". Without
     /// a name the time alone; a group outside the itinerary (a saved photo group) says how many photos.
     private var episodeTitle: String {
-        guard let episode else { return AppLanguage.photos(photos.count, prefixed: true) }
-        let name = RecallItineraryLook.galleryName(episode.kind, inMove: inMove, placeHeadingAbove: showsPlaceHeading,
-                                                   groupTitle: episode.context?.groupTitle, placeName: episode.placeName) {
-            store.areaNames.name(at: areaCoordinate)
-        }
-        let parts = [name, titleSpan].compactMap { $0 }
-        return parts.isEmpty ? AppLanguage.photos(photos.count, prefixed: true) : parts.joined(separator: " · ")
+        // The core's words, as on every screen (RecallWords.groupTitle).
+        RecallWords.groupTitle(photos, episode: episode, inMove: inMove, placeHeadingAbove: showsPlaceHeading, showsTimeRange: showsTimeRange,
+                               zoneID: zone, home: store.tripWorkspace?.revision.trip.timeZoneID) { store.areaNames.name(at: areaCoordinate) }
     }
     /// The time span the group's line shows, if it shows one.
     private var titleSpan: String? {
@@ -81,19 +77,12 @@ struct RecallPhotoGallery: View {
     }
     /// Under it: how many photos, and how long from the first to the last.
     private var episodeDetail: String? {
-        guard episode != nil, episodeTitle != AppLanguage.photos(photos.count, prefixed: true) else { return nil }
-        let length = showsTimeRange ? RecallGroupSpan.length(photos.first?.time, photos.last?.time) : nil
-        return [AppLanguage.photos(photos.count, prefixed: true), length].compactMap { $0 }.joined(separator: " · ")
+        RecallWords.groupDetail(photos, episode: episode, title: episodeTitle, showsTimeRange: showsTimeRange)
     }
     private var areaCoordinate: GeoCoordinate? {
         // Nearby photos, and those of a move's context, are named by the area they were taken in (a hop beside
         // them names it too, also beside a water route's photos).
-        let byArea = switch episode?.kind {
-        case .nearbyPhotos: true
-        case .context: episode?.context?.placeTitle == nil
-        default: false
-        }
-        return byArea ? photos.lazy.compactMap(store.shownCoordinate).first : nil
+        RecallWords.namedByArea(episode) ? photos.lazy.compactMap(store.shownCoordinate).first : nil
     }
     /// Photos of this group taken somewhere the traveller could not have gone and come back from: left
     /// off the route, and offered here one by one, each with where and when it may belong instead.

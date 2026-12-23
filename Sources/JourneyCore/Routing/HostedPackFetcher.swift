@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// What fetching needs to know of a hosted pack once its directory is in hand: the pack's other files,
 /// numbered from 0, each with its name, its size and the size of its chunks, and what every chunk must

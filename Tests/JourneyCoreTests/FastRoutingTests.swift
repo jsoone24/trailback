@@ -141,13 +141,19 @@ struct ParallelWorkTests {
 
     @Test func cancellingTheCallingTaskStopsTheWork() async {
         let started = Counter()
+        // Items past the first 20 wait here, so the work cannot finish before the cancel however slow
+        // this machine is; the cancel opens the gate and each waiting item passes it on.
+        let gate = DispatchSemaphore(value: 0)
         let task = Task {
             try ParallelWork.orderedMap(Array(0..<10_000), width: 4) { item -> Int in
-                started.add(); usleep(1_000); return item
+                started.add()
+                if item >= 20 { gate.wait(); gate.signal() }
+                return item
             }
         }
         while started.value < 20 { try? await Task.sleep(nanoseconds: 1_000_000) }
         task.cancel()
+        gate.signal()
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
         #expect(started.value < 10_000)
@@ -753,7 +759,8 @@ struct RoadGraphStoreTests {
         }
         // Started on a thread that then stays in the same call, like the session's thread in a long step.
         let started = DispatchSemaphore(value: 0), checked = DispatchSemaphore(value: 0)
-        let thread = Thread { start(); started.signal(); checked.wait() }
+        nonisolated(unsafe) let begin = start
+        let thread = Thread { begin(); started.signal(); checked.wait() }
         thread.start()
         started.wait()
         defer { checked.signal() }

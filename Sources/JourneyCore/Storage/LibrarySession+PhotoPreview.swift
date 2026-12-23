@@ -1,6 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 
 extension LibrarySession {
     /// The largest long side the viewer asks of an original.
@@ -50,12 +48,8 @@ extension LibrarySession {
         }) else { return (nil, nil) }
         let preview = await DriveProbe.run(volume: volume, timeout: decodePatience) { abandoned -> PhotoDisplayPreview? in
             withExtendedLifetime(located.access) { () -> PhotoDisplayPreview? in
-                guard !abandoned(),
-                      let source = CGImageSourceCreateWithURL(located.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-                        kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
-                      !abandoned() else { return nil }
+                guard !abandoned(), let source = PhotoImageSource(url: located.url),
+                      let image = source.thumbnail(maxPixelSize: maxPixelSize), !abandoned() else { return nil }
                 // The file must still be the one the library knows, or the archived preview stands.
                 return (try? FileFingerprint.read(located.url)) == fingerprint ? PhotoDisplayPreview(image: image, isStoredPreview: false) : nil
             }
@@ -63,11 +57,7 @@ extension LibrarySession {
         return (preview, located.renewedBookmark)
     }
 
-    nonisolated private static func decodeStored(_ data: Data, maxPixelSize: Int? = nil) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        var options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
-        if let maxPixelSize { options[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    nonisolated private static func decodeStored(_ data: Data, maxPixelSize: Int? = nil) -> PlatformImage? {
+        PhotoImageSource(data: data)?.thumbnail(maxPixelSize: maxPixelSize)
     }
 }

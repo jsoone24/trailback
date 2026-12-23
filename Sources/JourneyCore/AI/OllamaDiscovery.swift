@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public enum OllamaClientError: Error, LocalizedError, Equatable, Sendable {
     case invalidEndpoint, invalidMetadata, modelNotFound, httpStatus(Int), responseTooLarge
@@ -64,6 +67,15 @@ public actor OllamaClient {
         request.httpMethod = body == nil ? "GET" : "POST"; request.httpBody = body; request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        #if canImport(FoundationNetworking)
+        // FoundationNetworking has no `bytes(for:)`; the body arrives whole and gets the same checks.
+        let (body, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw OllamaClientError.invalidMetadata }
+        guard response.statusCode == 200 else { throw OllamaClientError.httpStatus(response.statusCode) }
+        guard response.expectedContentLength <= Self.maximumResponseBytes, body.count <= Self.maximumResponseBytes else { throw OllamaClientError.responseTooLarge }
+        try Task.checkCancellation()
+        return body
+        #else
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let response = response as? HTTPURLResponse else { throw OllamaClientError.invalidMetadata }
@@ -76,6 +88,7 @@ public actor OllamaClient {
             data.append(byte)
         }
         return data
+        #endif
     }
     nonisolated static func decodeModels(_ data: Data) throws -> [OllamaModelSummary] {
         struct Details: Decodable { let format: String? }

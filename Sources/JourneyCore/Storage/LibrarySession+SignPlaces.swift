@@ -1,4 +1,5 @@
 import Foundation
+import Crypto
 
 /// The text in a photo without a trusted position (no GPS, or a reading the app set aside), read on
 /// this Mac, and the place of the offline store it names within reach of the photos around it. It is
@@ -66,9 +67,23 @@ public struct SignPlaceReading: Codable, Equatable, Sendable {
 
     /// Reads a thumbnail's text with Apple Vision on this Mac (`NativeOCRRecognizer`); nil when it cannot.
     public static func recognize(_ image: Data) async -> (engine: String, lines: [Line])? {
+        // Vision reads all eight; another engine reads the ones it has data for (Korean and English at least), and the
+        // sign is read in those rather than not at all.
+        let supported = Set(NativeOCRRecognizer.supportedLanguages())
+        let readable = languages.filter(supported.contains)
+        // `TRAILBACK_TRACE_OCR=1` says on standard error why a photo was not read (no engine, no language, an error).
+        func trace(_ text: @autoclosure () -> String) {
+            guard ProcessInfo.processInfo.environment["TRAILBACK_TRACE_OCR"] != nil else { return }
+            FileHandle.standardError.write(Data(("ocr: " + text() + "\n").utf8))
+        }
+        guard !readable.isEmpty else { trace("no wanted language among \(supported.sorted())"); return nil }
         guard let base = try? NativeOCRRecognizer.currentConfiguration(),
-              let configuration = try? NativeOCRConfiguration(revision: base.revision, languages: languages),
-              let reading = try? await NativeOCRRecognizer.recognize(image, configuration: configuration), reading.failure == nil else { return nil }
+              let configuration = try? NativeOCRConfiguration(revision: base.revision, languages: readable) else { trace("no configuration"); return nil }
+        let reading: NativeOCRReading
+        do { reading = try await NativeOCRRecognizer.recognize(image, configuration: configuration) }
+        catch { trace("recognize failed: \(error)"); return nil }
+        guard reading.failure == nil else { trace("reading failed: \(String(describing: reading.failure))"); return nil }
+        trace("\(reading.observations.count) lines in \(configuration.languages.joined(separator: ","))")
         let engine = "apple-vision VNRecognizeTextRequest r\(configuration.revision) \(configuration.languages.joined(separator: ",")) \(configuration.fingerprint.prefix(12))"
         return (engine, reading.observations.sorted { $0.order < $1.order }.map { Line(text: $0.text, confidence: $0.confidence) })
     }
@@ -130,6 +145,8 @@ public struct SignPlacePlan: Sendable {
     /// The photos whose positions are left out of the questions' context: every one without a trusted position.
     var untrusted: Set<UUID> = []
     public var count: Int { targets.count }
+    /// Photos whose preview is not made yet (just added, or still being written): their text cannot be read until it is.
+    public func withoutPreview(in session: LibrarySession) -> Int { targets.filter { session.thumbnailData(for: $0.id) == nil }.count }
 }
 
 extension LibrarySession {
@@ -161,9 +178,25 @@ extension LibrarySession {
     }
     /// Entity ids are unique across kinds (a photo's scene has the photo's own id): one derived per photo.
     static func signPlaceReadingID(_ photoID: UUID) -> UUID {
-        let hex = Array(AIContentDigest.sha256(Data("signPlaceReading|\(photoID.uuidString)".utf8)).prefix(32))
-        let text = [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map { String(hex[$0]) }.joined(separator: "-")
-        return UUID(uuidString: text) ?? UUID()
+        if let known = SignReadingIDs.lookup(photoID) { return known }
+        // The id is the digest's first 16 bytes (its first 32 hex digits, grouped 8-4-4-4-12, are those bytes as a UUID's text).
+        // Read from the bytes: the text round trip cost 5.6 µs a photo (0.2 s for the 37,000 of a large library, the first time).
+        let bytes = Array(SHA256.hash(data: Data("signPlaceReading|\(photoID.uuidString)".utf8)).prefix(16))
+        let id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+        SignReadingIDs.remember(photoID, id)
+        return id
+    }
+    /// The derived ids, kept: a day's answer asks for one per photo each time, and a photo's id never changes.
+    private final class SignReadingIDs: @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var ids: [UUID: UUID] = [:]
+        static func lookup(_ photoID: UUID) -> UUID? { lock.lock(); defer { lock.unlock() }; return ids[photoID] }
+        static func remember(_ photoID: UUID, _ id: UUID) {
+            lock.lock(); defer { lock.unlock() }
+            if ids.count >= 200_000 { ids.removeAll(keepingCapacity: true) }
+            ids[photoID] = id
+        }
     }
 
     public func signPlaceDecisions() throws -> [SignPlaceDecision] {
@@ -363,15 +396,20 @@ extension LibrarySession {
     /// of a photo the app does not trust a position for (not placed by the owner since).
     public func signPlaceSuggestions(tripID: UUID) throws -> [UUID: SignPlaceSuggestion] {
         // Most trips hold no matched reading: then nothing more is read.
+        var trace = SnapshotStepTrace("sign suggestions")
         let photoIDs = Array(Set(try tripWorkspace(tripID: tripID).photos.map(\.id)))
+        trace.step("workspace")
         // Each reading's id is a digest of its photo's: worked out side by side, in the same order.
         let readingIDs = try ParallelWork.orderedMap(Database.decodingParts(photoIDs.count, perPart: 256), observesTask: false) { range in
             photoIDs[range].map(Self.signPlaceReadingID)
         }.flatMap { $0 }
+        trace.step("reading ids")
         let matched = Dictionary(try database.records(Self.signPlaceReadingKind, ids: readingIDs, having: "match", as: SignPlaceReading.self)
             .filter { $0.match != nil && $0.version == SignPlaceReading.ruleVersion }.map { ($0.photoID, $0) }, uniquingKeysWith: { _, last in last })
+        trace.step("matched readings \(matched.count)")
         guard !matched.isEmpty else { return [:] }
         let trust = try signPlaceTrust(tripID: tripID)
+        trace.step("trust")
         // The latest answer about each photo and place stands (decisions come oldest first).
         var latest: [String: SignPlaceDecision.Decision] = [:]
         for decision in try signPlaceDecisions() { latest["\(decision.photoID)|\(decision.placeKey)"] = decision.decision }
@@ -470,7 +508,7 @@ extension Database {
         let filter = field.map { " AND json_extract(CAST(payload AS TEXT), '$.\($0)') IS NOT NULL" } ?? ""
         // Through the key, not the kind's index (a kind can hold tens of thousands of rows).
         return try rows("SELECT payload FROM entities WHERE id IN (SELECT value FROM json_each(?)) AND +kind=?" + filter, [.text(list), .text(kind)])
-            .compactMap { try? decoder.decode(T.self, from: $0) }
+            .compactMap { try? Self.decodeRow(T.self, with: decoder, $0) }
     }
     /// The photo records with these ids, as in `photos()`.
     func photoRecords(ids: [UUID]) throws -> [PhotoRecord] {

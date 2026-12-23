@@ -188,6 +188,7 @@ struct EarlierInstallCarryOverTests {
 
     /// A bookmark another app made with a security scope does not open by that scope here; the folder is still
     /// found by its plain bookmark and comes back stale for the caller to renew.
+#if os(macOS)
     @Test func aBookmarkThatOpensWithoutItsScopeComesBackStale() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("BookmarkTest-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -198,4 +199,5 @@ struct EarlierInstallCarryOverTests {
         #expect(resolved.stale)
         #expect(throws: (any Error).self) { try ScopedAccess.resolve(Data("not a bookmark".utf8)) }
     }
+#endif
 }

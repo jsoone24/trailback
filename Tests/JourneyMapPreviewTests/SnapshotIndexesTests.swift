@@ -1,8 +1,14 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import Testing
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import Journey
 @testable import JourneyCore
 
@@ -123,14 +129,14 @@ struct BrowsingOrderTests {
                 previewIssue: nil, contentDigest: nil)
             return (index % 7 == 0 ? "9999" : "2026-06-\(10 + Int.random(in: 0..<9, using: &generator))", photo)
         }
-        let one = ArchiveStore.browsingOrder(kept, width: 1).map(\.id)
+        let one = PhotoBrowsing.browsingOrder(kept, width: 1).map(\.id)
         let plain = kept.sorted { ($0.key, $0.photo.relativePath) < ($1.key, $1.photo.relativePath) }.map(\.photo.id)
         #expect(one == plain)
         for width in [4, 8] {
-            #expect(ArchiveStore.browsingOrder(kept, width: width).map(\.id) == one)
-            #expect(ArchiveStore.browsingOrder(kept, width: width, minimum: 1).map(\.id) == one)
+            #expect(PhotoBrowsing.browsingOrder(kept, width: width).map(\.id) == one)
+            #expect(PhotoBrowsing.browsingOrder(kept, width: width, minimum: 1).map(\.id) == one)
         }
         let few = Array(kept.prefix(3))
-        #expect(ArchiveStore.browsingOrder(few, width: 8, minimum: 1).map(\.id) == ArchiveStore.browsingOrder(few, width: 1).map(\.id))
+        #expect(PhotoBrowsing.browsingOrder(few, width: 8, minimum: 1).map(\.id) == PhotoBrowsing.browsingOrder(few, width: 1).map(\.id))
     }
 }

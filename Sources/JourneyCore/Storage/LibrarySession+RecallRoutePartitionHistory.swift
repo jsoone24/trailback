@@ -2,7 +2,7 @@ import Foundation
 
 extension LibrarySession {
     public func recallRoutePartitions(tripID: UUID) throws -> [RecallRoutePartitionRevision] {
-        try database.entities("recallRoutePartition", as: RecallRoutePartitionRevision.self).filter { $0.tripID == tripID }
+        try database.entities("recallRoutePartition", tripID: tripID, as: RecallRoutePartitionRevision.self)
     }
 
     func activeRecallRoutePartitions(workspace: TripWorkspace) throws -> [RecallRoutePartitionRevision] {

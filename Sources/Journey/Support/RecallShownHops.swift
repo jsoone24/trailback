@@ -1,4 +1,5 @@
 import Foundation
+import JourneyCore
 
 /// A day's hop lines where the itinerary shows them: in front of a row, by its index, or after the day's
 /// last row. Each stands where `RecallHopPlacement` put it, except a move's line, which stands in front

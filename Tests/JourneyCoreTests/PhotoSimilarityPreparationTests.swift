@@ -26,7 +26,7 @@ struct PhotoSimilarityPreparationTests {
         #expect(ledger.reservations.isEmpty && ledger.claims.isEmpty && ledger.settlements.isEmpty)
         #expect(try await library.snapshot().photos == before.photos)
     }
-    @Test func preparationBindsActualCorrectedTimeAndManualLocationWithoutExecutingOrWritingMetadata() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func preparationBindsActualCorrectedTimeAndManualLocationWithoutExecutingOrWritingMetadata() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let (library,target,reference) = try await setup(fixture)
         try await enable(library)
@@ -46,7 +46,7 @@ struct PhotoSimilarityPreparationTests {
         let ledger = try await library.aiLedgerSnapshot()
         #expect(ledger.reservations.isEmpty && ledger.claims.isEmpty)
     }
-    @Test func offlineOriginalsStayUnreadAndMissingOrSymlinkCachesHaveAnExplicitScope() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func offlineOriginalsStayUnreadAndMissingOrSymlinkCachesHaveAnExplicitScope() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let (library,target,reference) = try await setup(fixture)
         try await enable(library)
@@ -65,7 +65,7 @@ struct PhotoSimilarityPreparationTests {
         try FileManager.default.removeItem(at:targetCache)
         await #expect(throws:AIPhotoError.invalidContext) { try await library.preparePhotoSimilarity(photoID:target.id,referenceIDs:[reference.id],timeZoneID:"UTC") }
     }
-    @Test func invalidScopeAndCancelledPreparationCreateNoJobOrReceipt() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func invalidScopeAndCancelledPreparationCreateNoJobOrReceipt() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let (library,target,reference) = try await setup(fixture)
         try await enable(library)

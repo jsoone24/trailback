@@ -70,6 +70,7 @@ extension LibrarySession {
     public func estimateWalks(_ pairs: [RecallEstimateOnLine.WalkPair],
         judgingGround: Bool = true) throws -> [RecallEstimateOnLine.WalkPair: RecallEstimateOnLine.WalkSearch] {
         try Task.checkCancellation()
+        var trace = SnapshotStepTrace("estimatewalks")
         var unique: [RecallEstimateOnLine.WalkPair] = [], seen = Set<RecallEstimateOnLine.WalkPair>()
         for pair in pairs where seen.insert(pair).inserted { unique.append(pair) }
         guard let areas = try? ownerRouteAreas(), let datasets = try? networkDatasets() else {
@@ -96,12 +97,17 @@ extension LibrarySession {
             }
             return groups
         }
+        trace.step("areas for \(unique.count) pairs")
         var paths: [RecallEstimateOnLine.WalkPair: [GeoCoordinate]] = [:]
         var waiting = unique
+        var indexMs = 0.0, indexes = 0
         for attempt in 0..<Self.estimateWalkAreaTries {
             for group in byArea(waiting, { tries[$0].flatMap { attempt < $0.count ? $0[attempt] : nil } }) {
                 try Task.checkCancellation()
-                guard let index = estimateWalkIndex(group.area, datasets: datasets) else { continue }
+                let began = DispatchTime.now().uptimeNanoseconds
+                let built = estimateWalkIndex(group.area, datasets: datasets)
+                indexMs += Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6; indexes += 1
+                guard let index = built else { continue }
                 for pair in group.pairs {
                     try Task.checkCancellation()
                     guard let navigator = try? index.sharedNavigator(),
@@ -112,6 +118,7 @@ extension LibrarySession {
             }
             waiting = waiting.filter { paths[$0] == nil }
         }
+        trace.step("routes found \(paths.count): walking indexes \(indexes) took \(Int(indexMs)) ms")
         var offWays: [RecallEstimateOnLine.WalkPair: [Bool]] = [:]
         if judgingGround {
             let judged = unique.filter { pair in paths[pair].map { RecallEstimateOnLine.walkLine(pair, path: $0) == nil } ?? true }
@@ -159,7 +166,7 @@ extension LibrarySession {
     }
 
     public func recallOwnerRouteHistory(tripID: UUID) throws -> [RecallOwnerRoute] {
-        try database.entities(RecallOwnerRoute.entityKind, as: RecallOwnerRoute.self).filter { $0.tripID == tripID }
+        try database.entities(RecallOwnerRoute.entityKind, tripID: tripID, as: RecallOwnerRoute.self)
     }
 
     /// The owner routes the maps draw now, each with the time it stands for: from its start photo's time

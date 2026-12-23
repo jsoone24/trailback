@@ -1,6 +1,5 @@
 import Foundation
-
-enum PhotoDateMode: String, CaseIterable { case all, month, day }
+import JourneyCore
 
 enum CalendarPhotoDate {
     static var calendar: Calendar { var value = Calendar(identifier: .gregorian); value.timeZone = .gmt; return value }

@@ -1,11 +1,20 @@
 import Testing
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import JourneyCore
 
 struct PhotoNativeCompletenessTests {
+    #if canImport(ImageIO)
     @Test(arguments: ["heic", "png", "tiff"])
+    #else
+    // The test-only image writer off macOS makes JPEG and PNG only.
+    @Test(arguments: ["png"])
+    #endif
     func pausedNativeExportCannotFreezePartialCatalogIdentity(format: String) async throws {
         for tail in [2, 3] {
             let fixture = try ArchiveFixture(); defer { fixture.clean() }

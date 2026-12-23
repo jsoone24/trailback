@@ -67,7 +67,7 @@ public struct PhotoRailWindow: Sendable {
         let window = DateInterval(start: a.timestamp, end: b.timestamp)
         var cal = Calendar(identifier:.gregorian); guard let zone = TimeZone(identifier:feed.timeZoneID) else { throw LibraryError.temporal(String(localized: "시간표의 시간대를 확인하세요.")) }
         cal.timeZone = zone
-        let fmt = DateFormatter(); fmt.locale = Locale(identifier:"en_US_POSIX"); fmt.timeZone = zone; fmt.dateFormat = "yyyyMMdd"
+        let fmt = ZoneFormatter(); fmt.locale = Locale(identifier:"en_US_POSIX"); fmt.timeZone = zone; fmt.dateFormat = "yyyyMMdd"
         let start = cal.startOfDay(for:a.timestamp), end = cal.startOfDay(for:b.timestamp)
         var day = cal.date(byAdding:.day,value: -min(7, stations.maxClock / 86400 + 1),to:start)!
         var days = [GTFSServiceDay]()

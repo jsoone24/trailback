@@ -1,7 +1,9 @@
 import Foundation
+#if canImport(Vision)
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
+#endif
 
 /// What each photo's retained thumbnail (640 px) looks like, computed once on this Mac and kept in a
 /// disposable cache file inside the library: the visual feature from Apple Vision, which finds the
@@ -10,8 +12,13 @@ import Vision
 /// Vision revision is pinned and part of the file name: prints of another revision are not comparable
 /// and are never mixed. Deleting the file only costs time.
 public enum SharedPhotoFeatureStore {
+    #if canImport(Vision)
     public static let algorithm = "vision-featureprint-r2-thumb640-int8+dhash64-v2"
     static let revision = VNGenerateImageFeaturePrintRequestRevision2
+    #else
+    /// The registered engine's identity, so its vectors never mix with Vision's or another engine's.
+    public static var algorithm: String { "\(PhotoFeatureEngines.current?.algorithm ?? "no-feature-engine")-thumb640-int8+dhash64-v2" }
+    #endif
     static let magic: UInt32 = 0x4A53_4632   // "JSF2"
 
     /// A thumbnail file's identity: its size and modification time. A changed thumbnail is computed again.
@@ -91,7 +98,11 @@ public enum SharedPhotoFeatureStore {
             for (index, (id, url, key)) in work.enumerated() {
                 if index.isMultiple(of: 16) { progress(index, work.count); await Task.yield() }
                 try Task.checkCancellation()
+                #if os(Linux)
+                keep(try? await onVisionQueue({ BackgroundWork.map([url], width: 1) { try? features(thumbnail: $0) }[0] }), id: id, key: key)
+                #else
                 keep(try? await onVisionQueue({ try features(thumbnail: url) }), id: id, key: key)
+                #endif
             }
         }
         progress(work.count, work.count)
@@ -142,7 +153,12 @@ public enum SharedPhotoFeatureStore {
     /// way (`RoutingTuning.expectAgreement`): a thumbnail replaced between the runs is not a fault.
     static func featuresInOrder(_ urls: [URL], width: Int) throws -> [([Float], UInt64?)?] {
         func inParallel() throws -> [([Float], UInt64?)?] {
-            try ParallelWork.orderedMap(urls, width: width, observesTask: false) { try? features(thumbnail: $0) }
+            #if os(Linux)
+            // Threads of their own at a low priority: the screen's calls keep the cores while the photos are being compared.
+            return BackgroundWork.map(urls, width: width) { try? features(thumbnail: $0) }
+            #else
+            return try ParallelWork.orderedMap(urls, width: width, observesTask: false) { try? features(thumbnail: $0) }
+            #endif
         }
         func inTurn() -> [([Float], UInt64?)?] { urls.map { try? features(thumbnail: $0) } }
         func same(_ a: [([Float], UInt64?)?], _ b: [([Float], UInt64?)?]) -> Bool {
@@ -155,6 +171,7 @@ public enum SharedPhotoFeatureStore {
         return found
     }
 
+#if canImport(Vision)
     /// The feature and pixel hash of one JPEG thumbnail. Throws when Vision cannot run this revision here.
     static func features(thumbnail url: URL) throws -> ([Float], UInt64?) {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
@@ -199,17 +216,7 @@ public enum SharedPhotoFeatureStore {
             return true
         }
         guard drawn else { return nil }
-        var cells = [[Int]](repeating: [Int](repeating: 0, count: 9), count: 8)
-        for y in 0..<height { for x in 0..<width { cells[y / 4][x / 4] += Int(pixels[y * width + x]) } }
-        var hash: UInt64 = 0, flat = 0
-        for row in 0..<8 {
-            for column in 0..<8 {
-                let left = cells[row][column], right = cells[row][column + 1]
-                if abs(left - right) < 2 * 16 { flat += 1 }   // under two grey levels apart on average
-                hash = hash << 1 | (right > left ? 1 : 0)
-            }
-        }
-        return flat > 40 || hash == 0 ? nil : hash
+        return differenceHash(gray: pixels, width: width, height: height)
     }
 
     /// Whether the upper third of a thumbnail is dark or bright: night against daylight, when two
@@ -237,6 +244,62 @@ public enum SharedPhotoFeatureStore {
         // The buffer's first rows are the top of the picture.
         let top = pixels.prefix(width * (height / 3))
         return Double(top.reduce(0) { $0 + Int($1) }) / Double(top.count) / 255
+    }
+
+#else
+    /// The feature and pixel hash of one JPEG thumbnail. Throws when no feature engine runs here.
+    static func features(thumbnail url: URL) throws -> ([Float], UInt64?) {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, (1...2_097_152).contains(size),
+              let source = PhotoImageSource(url: url), let image = source.image(),
+              image.width <= 2_048, image.height <= 2_048 else { throw AIPhotoError.invalidImage }
+        let orientation = (source.properties()?[ImageKey.orientation] as? NSNumber)?.intValue ?? 1
+        return (try vector(image: image, orientation: orientation), differenceHash(image, orientation: orientation))
+    }
+
+    static func vector(image: RasterImage, orientation: Int = 1) throws -> [Float] {
+        guard let engine = PhotoFeatureEngines.current else { throw AIPhotoError.invalidImage }
+        let vector = try engine.vector(RasterOps.oriented(image, orientation))
+        guard (1...4096).contains(vector.count), vector.allSatisfy(\.isFinite) else { throw AIPhotoError.invalidImage }
+        return vector
+    }
+
+    /// The same 64-bit difference hash as on the Mac (see there), from the picture drawn at 36 × 32 grey.
+    static func differenceHash(_ image: RasterImage, orientation: Int = 1) -> UInt64? {
+        guard orientation == 1 else { return nil }
+        let width = 36, height = 32
+        guard let pixels = RasterOps.gray(image, width: width, height: height) else { return nil }
+        return differenceHash(gray: pixels, width: width, height: height)
+    }
+
+    static func light(thumbnail url: URL) -> SharedPhotoRecovery.Light? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, (1...2_097_152).contains(size),
+              let image = PhotoImageSource(url: url)?.image(), image.width <= 2_048, image.height <= 2_048 else { return nil }
+        return upperLuminance(image).flatMap(SharedPhotoRecovery.Light.init(upperLuminance:))
+    }
+
+    static func upperLuminance(_ image: RasterImage) -> Double? {
+        let width = 24, height = 18
+        guard let pixels = RasterOps.gray(image, width: width, height: height) else { return nil }
+        let top = pixels.prefix(width * (height / 3))
+        return Double(top.reduce(0) { $0 + Int($1) }) / Double(top.count) / 255
+    }
+
+#endif
+
+    static func differenceHash(gray pixels: [UInt8], width: Int, height: Int) -> UInt64? {
+        var cells = [[Int]](repeating: [Int](repeating: 0, count: 9), count: 8)
+        for y in 0..<height { for x in 0..<width { cells[y / 4][x / 4] += Int(pixels[y * width + x]) } }
+        var hash: UInt64 = 0, flat = 0
+        for row in 0..<8 {
+            for column in 0..<8 {
+                let left = cells[row][column], right = cells[row][column + 1]
+                if abs(left - right) < 2 * 16 { flat += 1 }   // under two grey levels apart on average
+                hash = hash << 1 | (right > left ? 1 : 0)
+            }
+        }
+        return flat > 40 || hash == 0 ? nil : hash
     }
 
     static func key(of url: URL) -> Key? {
@@ -293,6 +356,6 @@ public enum SharedPhotoFeatureStore {
         if !FileManager.default.fileExists(atPath: folder.path) {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
-        try? data.write(to: url, options: .atomic)
+        try? ReplaceableFile.write(data, to: url)
     }
 }

@@ -53,7 +53,7 @@ extension LibrarySession {
         if let tripID {
             guard let trip = try currentTrip(id: tripID)?.trip else { throw KnowledgeError.invalid(String(localized: "이 보관함의 여행을 선택하세요.")) }
             if let day {
-                let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.calendar = Calendar(identifier: .gregorian)
+                let formatter = ZoneFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.calendar = Calendar(identifier: .gregorian)
                 formatter.timeZone = TimeZone(identifier: trip.timeZoneID); formatter.dateFormat = "yyyy-MM-dd"; formatter.isLenient = false
                 guard day.utf8.count == 10, let date = formatter.date(from: day), formatter.string(from: date) == day else { throw KnowledgeError.invalid(String(localized: "날짜는 유효한 YYYY-MM-DD 형식이어야 합니다.")) }
                 var calendar = Calendar(identifier: .gregorian); calendar.timeZone = formatter.timeZone

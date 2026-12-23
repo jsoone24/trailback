@@ -668,35 +668,13 @@ struct RecallDayTimelineView: View {
     }
     /// The day's photo runs (see `JournalPhotoRuns`) for its groups and the record's blocks.
     private func dayRuns(_ events: [RecallEvent]) -> RecallDayRuns {
-        let groups = events.compactMap { event -> [UUID]? in
-            if case .photos(let photos, _) = event.content { return photos.map(\.id) }
-            return nil
-        }
-        let photoDay = JournalPhotoDay(photoIDs: groups.flatMap { $0 }, groups: groups,
-                                       times: workspace.isHistorical ? [:] : store.runTimes(for: day, in: workspace))
-        // A record saved before a capture time was corrected shows as its next edit will find it: every
-        // block of the owner's a run in time again.
-        let cells = photoDay.times.isEmpty ? recordCells
-            : (try? JournalNotebook(cells: recordCells).normalizedRuns(times: photoDay.times))?.cells ?? recordCells
-        return RecallDayRuns(day: photoDay, runs: JournalPhotoRuns.runs(dayPhotoIDs: photoDay.photoIDs, groups: groups, cells: cells))
+        // The core's rules, as on every screen (RecallDayRuns.make).
+        RecallDayRuns.make(events: events, times: workspace.isHistorical ? [:] : store.runTimes(for: day, in: workspace), cells: recordCells)
     }
     /// The day's events with its photo groups replaced by its runs: an owner's block takes the group's
     /// place (and name) where its first photo is, and the parts of the group around it stay the app's.
     private func runEvents(_ events: [RecallEvent], runs: RecallDayRuns) -> [RecallEvent] {
-        guard runs.runs.contains(where: { $0.cellID != nil }) else { return events }
-        var moments: [UUID: TripPhotoMoment] = [:], episodes: [UUID: RecallPhotoEpisode] = [:]
-        for event in events {
-            guard case .photos(let photos, let episode) = event.content else { continue }
-            for photo in photos { moments[photo.id] = photo; if let episode { episodes[photo.id] = episode } }
-        }
-        let zones = events.filter(\.isTimeZoneTransition)
-        let pieces = runs.runs.compactMap { run -> RecallEvent? in
-            let photos = run.photoIDs.compactMap { moments[$0] }
-            guard let first = photos.first, let start = first.time, let end = photos.last?.time else { return nil }
-            return RecallEvent(sourceID: first.id, start: start, end: end, content: .photos(photos, episodes[first.id]), owner: run.cellID)
-        }
-        // The runs keep their own order (two can start in the same second); time zone changes go between.
-        return RecallDayRuns.interleave(pieces, zones: zones.sorted(by: RecallEvent.inDayOrder), start: \.start)
+        RecallDayRuns.events(events, runs: runs)
     }
 
     /// One hop's line between the photo groups it joins. A hop from or to another day names that day
@@ -970,33 +948,15 @@ struct RecallDayTimelineView: View {
         } }?.id
     }
     /// The day's rows in event order; a place or airport names only the first of its adjacent groups.
-    private func readingRows(_ events: [RecallEvent]) -> [RecallReadingRow] {
-        var rows: [RecallReadingRow] = []
-        var previousPlace: String?
-        for event in events {
-            // Groups at one airport are one place, whichever chapter each is in.
-            let at = airport(for: event)
-            let place = event.placeChapter ?? at.map { (id: RecallAirportChapter.placeID($0), title: String(localized: "\(String(describing: $0.displayName)) 주변")) } ?? areaChapter(event)
-            let heading = place?.id == previousPlace ? nil : place?.title
-            let airportHead = place?.id == previousPlace ? nil : at
-            if let place { previousPlace = place.id }
-            else if case .photos(let photos, _) = event.content, let previousPlace,
-                    photos.allSatisfy({ store.recallAirportBrackets[$0.id].map { RecallAirportChapter.placeID($0.airport) } == previousPlace }) {
-                // Show the unlocated photos in order without repeating the surrounding chapter title.
-            } else { previousPlace = nil }
-            rows.append(RecallReadingRow(events: [event], placeHeading: heading, airport: airportHead, placeID: previousPlace,
-                                         placeOriginal: heading == nil ? nil : placeOriginal(event, at: at)))
-        }
-        return rows
+    /// The core's rules for a day's rows and their places, as on every screen (RecallReadingRows).
+    private var readingRules: RecallReadingRows {
+        RecallReadingRows(airports: RecallTripAirports(chapters: store.recallAirportChapters, located: store.recallLocatedAirports, brackets: store.recallAirportBrackets),
+                          areaNames: store.areaNames.offline, estimates: store.photoEstimates, impossible: store.impossiblePhotoIDs,
+                          onFlightPath: store.flightPathPhotoIDs, landmarks: store.recallLandmarkVisits)
     }
-    /// The area nearby photos were taken in, as a place their groups share: "X 주변", never a venue the
-    /// app claims was visited. Adjacent groups in one area are one place. Nil for other photos, and while
-    /// the area has no name.
-    private func areaChapter(_ event: RecallEvent) -> (id: String, title: String)? {
-        guard case .photos(let photos, let episode) = event.content, episode?.kind == .nearbyPhotos,
-              let name = store.areaNames.name(at: groupCoordinate(photos)) else { return nil }
-        return ("area:" + name, String(localized: "\(String(describing: name)) 주변"))
-    }
+    private func readingRows(_ events: [RecallEvent]) -> [RecallReadingRow] { readingRules.rows(events) }
+    /// The area nearby photos were taken in (`RecallReadingRows.areaChapter`).
+    private func areaChapter(_ event: RecallEvent) -> (id: String, title: String)? { readingRules.areaChapter(event) }
     /// The landmark visit a row's photos are, when the app recognised one.
     private func landmarkVisit(of row: RecallReadingRow) -> RecallLandmarkVisit? {
         guard let event = row.events.first, case .photos(_, let episode) = event.content else { return nil }
@@ -1074,15 +1034,11 @@ struct RecallDayTimelineView: View {
     /// The airport a group of photos was taken at: its chapter's, else the one its located photos were all
     /// taken at (`RecallAirportChapter.airport(of:located:)`), so those a chapter leaves out read as it too.
     private func airport(for event: RecallEvent) -> AirportPlace? {
-        // Photos of a move's context (a mode the owner saved, say) are at their airport as nearby photos are.
-        guard case .photos(let photos, let episode) = event.content,
-              episode?.kind == .nearbyPhotos || (episode?.kind == .context && episode?.context?.basis.isMovement == true),
-              let first = photos.first else { return nil }
-        if let chapter = store.recallAirportChapters[first.id],
-           photos.allSatisfy({ store.recallAirportChapters[$0.id]?.id == chapter.id }) { return chapter.airport }
+        guard case .photos(let photos, _) = event.content else { return nil }
         // A photo the app stands elsewhere (moved, or left off the route) is not where its recorded position says.
         let moved = Set(photos.lazy.filter { store.impossiblePhotoIDs.contains($0.id) || store.shownCoordinate(of: $0) != $0.coordinate }.map(\.id))
-        return RecallAirportChapter.airport(of: photos, kind: episode?.kind, located: store.recallLocatedAirports, moved: moved)
+        // The core's rules, as on every screen (RecallTripAirports).
+        return RecallTripAirports.airport(of: event, chapters: store.recallAirportChapters, located: store.recallLocatedAirports, moved: moved)
     }
     /// A gap of the day (`ItineraryGapRow`), in front of the photo `anchor` (at the day's end without one):
     /// a quiet line with the 텍스트 · 사진 · 위치 icons at rest, and 경로 where `route` can draw one (`gapRoute`),
@@ -1408,13 +1364,7 @@ struct RecallDayTimelineView: View {
         }
     }
     /// The row showing each of the itinerary's photos.
-    private func rowOfPhoto(_ rows: [RecallReadingRow]) -> [UUID: Int] {
-        var result: [UUID: Int] = [:]
-        for (index, row) in rows.enumerated() {
-            for event in row.events { if case .photos(let photos, _) = event.content { for photo in photos { result[photo.id] = index } } }
-        }
-        return result
-    }
+    private func rowOfPhoto(_ rows: [RecallReadingRow]) -> [UUID: Int] { RecallDayRuns.rowOfPhoto(rows) }
     private typealias DayHops = RecallHopPlacement.Result<RecallHop>
     /// 여기서 이동 나누기 for a photo of a move's block, where it can cut the move there.
     private typealias MoveCut = (UUID) -> (() -> Void)?
@@ -1427,29 +1377,14 @@ struct RecallDayTimelineView: View {
     private func hopsBefore(_ rows: [RecallReadingRow]) -> DayHops {
         let directions = store.appleRecallDirections
         guard !workspace.isHistorical, !workspace.isAnalysisStale, let analysis = workspace.analysis else { return .init() }
-        // A group the owner moved here from another day stands outside the day's own time: no hop joins it.
-        // Each run of photos is a group here, so the pieces of a group an owner's block cut each have
-        // their hops; an owner's block that took in several groups also shows the hops made inside it.
-        let groups = rows.enumerated().filter { $0.element.firstPhotoID != nil && day.contains($0.element.start) }
-            .map { (index: $0.offset, start: $0.element.start, end: $0.element.end) }
-        // A day with no photo group places no hop.
-        guard let earliest = groups.lazy.map({ min($0.start, $0.end) }).min() else { return .init() }
         // With the plan not ready for this analysis, every hop is an open one.
         let planned = directions.plan.flatMap { plan in
             plan.tripID == workspace.revision.trip.id && plan.analysisID == analysis.id ? plan.requests : nil
         } ?? []
-        // Only the hops `place` can take: those that start before the day ends, and either end after it
-        // starts or leave no earlier than the slack before one of its groups. The trip's other hops
-        // would only be filtered out again once per group.
-        let floor = earliest.addingTimeInterval(-RecallHopPlacement.slack), dayStart = day.interval.start, dayEnd = day.interval.end
-        let moves = (planned.map(RecallHop.planned) + openHops(analysis: analysis, planned: Set(planned.map(\.movementID))))
-            .filter { $0.start < dayEnd && ($0.end > dayStart || $0.start >= floor) }
-        // A route the owner drew where no hop's line speaks for it (none found a move there) has a line of its own.
-        let drawn = RecallDrawnRoute.unclaimed(store.ownerRouteLines, hops: moves.map { DateInterval(start: $0.start, end: max($0.start, $0.end)) },
-                                               day: day.interval).map(RecallHop.drawn)
-        let hops = moves + drawn
-        let spans = Set(rows.indices.filter { rows[$0].events.first?.owner != nil })
-        return RecallHopPlacement.place(hops, groups: groups, day: day.interval, spans: spans, id: \.id, start: \.start, end: \.end)
+        // The core's rules, as on every screen (`RecallDayHops.before`).
+        return RecallDayHops.before(rows: rows, day: day, planned: planned,
+                                    open: openHops(analysis: analysis, planned: Set(planned.map(\.movementID))),
+                                    ownerRoutes: store.ownerRouteLines)
     }
     /// Which rows sit one step in under a move's line or a place's heading. A move holds the photo groups
     /// of the day's own time taken wholly inside it; flights the owner chose that meet hold those taken
@@ -1581,32 +1516,9 @@ struct RecallDayTimelineView: View {
     }
     /// The name of the place a photo-group row shows: its place or station, its airport, the place the
     /// owner linked, or the area its photos were taken in. Nil while nothing names it.
-    private func placeTitle(_ row: RecallReadingRow) -> String? {
-        guard let event = row.events.first, case .photos(let photos, let episode) = event.content else { return nil }
-        if let place = event.placeChapter { return place.title }
-        if let at = airport(for: event) { return at.displayName }
-        switch episode?.kind {
-        // A move's context names its mode, not a place: its photos are named by their area, as nearby photos are.
-        case .context: return episode?.context?.placeTitle ?? store.areaNames.name(at: groupCoordinate(photos))
-        case .humanPlace: return episode?.placeName
-        case .nearbyPhotos: return store.areaNames.name(at: groupCoordinate(photos))
-        case .unlocated, nil: return RecallStageText.inTheAirTitle(episode: episode?.kind, photoIDs: photos.map(\.id), onFlightPath: store.flightPathPhotoIDs)
-        }
-    }
-    /// The own (local) name of the place `placeTitle` names for a group of photos, read after it where it
-    /// is another name: a landmark's, an airport's or the photos' area's, as the place store has it. A name
-    /// the owner gave or reviewed, a station's, and photos no place names have none. `at` is the
-    /// event's airport (`airport(for:)`).
-    private func placeOriginal(_ event: RecallEvent, at: AirportPlace?) -> String? {
-        guard case .photos(let photos, let episode) = event.content else { return nil }
-        if let place = event.placeChapter { return store.landmarkVisit(for: episode?.context)?.names.original(beside: place.title) }
-        if let at { return at.originalName }
-        switch episode?.kind {
-        case .context where episode?.context?.placeTitle != nil: return nil
-        case .context, .nearbyPhotos: return store.areaNames.original(at: groupCoordinate(photos))
-        case .humanPlace, .unlocated, nil: return nil
-        }
-    }
+    private func placeTitle(_ row: RecallReadingRow) -> String? { readingRules.placeTitle(row) }
+    /// The own (local) name of the place `placeTitle` names (`RecallReadingRows.placeOriginal`).
+    private func placeOriginal(_ event: RecallEvent, at: AirportPlace?) -> String? { readingRules.placeOriginal(event, at: at) }
     private func showGroupOnMap(_ event: RecallEvent) { showSpanOnMap(start: event.start, end: event.end, highlight: false) }
     /// Shows a stretch of this day on the day map; a day other than the selected one becomes the
     /// selected one first, so the map shows that day.
@@ -1633,21 +1545,8 @@ struct RecallDayTimelineView: View {
         return value
     }
     private func openHops(analysis: TripAnalysis, planned: Set<UUID>, partitioned: Set<UUID>, reviews: [UUID: [TripReviewRevision]]) -> [RecallHop] {
-        let candidates = analysis.movements.filter { movement in
-            movement.pointIDs.count >= 2 && day.overlaps(start: movement.start, end: movement.end) && movement.end > movement.start &&
-                !planned.contains(movement.id) && !partitioned.contains(movement.id) && reviews[movement.id]?.last?.decision != .dismissed
-        }
-        guard !candidates.isEmpty else { return [] }
-        let wanted = Set(candidates.flatMap(\.pointIDs))
-        let points = Dictionary(workspace.observations.lazy.filter { wanted.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return candidates.compactMap { movement in
-            guard let first = points[movement.pointIDs[0]]?.coordinate, let last = points[movement.pointIDs[movement.pointIDs.count - 1]]?.coordinate else { return nil }
-            let meters = GeoMath.distance(first, last)
-            guard meters > 100 else { return nil }
-            let drawn = RecallRoadRoutingPlan.drawnChoices(for: movement, points: movement.pointIDs.compactMap { points[$0] },
-                choices: AppleRecallDirections.choices)
-            return drawn.isEmpty ? nil : .open(movement, meters: meters, drawn: drawn, ends: (first, last))
-        }
+        // The core's rules, as on every screen (`RecallDayHops.open`).
+        RecallDayHops.open(day: day, workspace: workspace, analysis: analysis, planned: planned, partitioned: partitioned, reviews: reviews)
     }
     /// One row of the day: a time zone change, or a run of photos (`run`, its place among the day's runs)
     /// with its time, place and photos; an owner's block also shows its title and text above its photos.
@@ -1711,14 +1610,12 @@ struct RecallDayTimelineView: View {
                                            titled: Bool, cut: MoveCut?) -> some View {
         switch event.content {
         case .timeZone(let transition):
-            let from = TimeZone(identifier: transition.fromTimeZoneID), to = TimeZone(identifier: transition.toTimeZoneID)
-            let shift = from.flatMap { from in to.map { RecallZoneName.shift(seconds: $0.secondsFromGMT(for: transition.time) - from.secondsFromGMT(for: transition.time)) } }
+            // The core's words, as on every screen (RecallWords.timeZoneChange).
+            let words = RecallWords.timeZoneChange(transition)
             VStack(alignment: .leading, spacing: 5) {
-                Text("시간대 이동 · \(RecallZoneName.city(transition.fromTimeZoneID, at: transition.time)) → \(RecallZoneName.city(transition.toTimeZoneID, at: transition.time))\(shift.map { " (\($0))" } ?? "")")
+                Text(verbatim: words.title)
                     .font(ArchiveFont.callout)
-                let before = RecallText.date(transition.time, zoneID: transition.fromTimeZoneID)
-                let after = RecallText.date(transition.time, zoneID: transition.toTimeZoneID)
-                Text("\(before) \(RecallText.time(transition.time, zoneID: transition.fromTimeZoneID)) → \(after) \(RecallText.time(transition.time, zoneID: transition.toTimeZoneID))")
+                Text(verbatim: words.detail)
                     .font(ArchiveFont.caption).foregroundStyle(ArchiveTheme.supportingText)
             }
             .help("\(transition.fromTimeZoneID) → \(transition.toTimeZoneID) · 새 시간대 첫 위치 기록 시각 · 경계 통과 시각 미확인")
@@ -1804,10 +1701,8 @@ struct RecallDayTimelineView: View {
     /// The day's groups and time zone changes. Grouping is worked out again only when what it reads
     /// changed; typing in the day's record, or any other redraw, reuses the last result.
     private func events() -> (items: [RecallEvent], warning: String?) {
-        let hidden = store.hiddenOffRoutePhotoIDs
-        let shown = store.itineraryPhotos(of: day, in: workspace).filter { !hidden.contains($0.id) }.sorted {
-            $0.time == $1.time ? $0.id.uuidString < $1.id.uuidString : ($0.time ?? .distantFuture) < ($1.time ?? .distantFuture)
-        }
+        // The core's rules, as on every screen (RecallDayEvents).
+        let shown = RecallDayEvents.shown(store.itineraryPhotos(of: day, in: workspace), hidden: store.hiddenOffRoutePhotoIDs)
         let reviews = store.snapshot?.trips.reviews ?? []
         // A recorded position the app moved (PhotoFixFusion) groups at its estimate. The map may stand
         // the same photo on the drawn line near it (RecallEstimateOnLine); a group of places is wider than that.
@@ -1821,7 +1716,11 @@ struct RecallDayTimelineView: View {
             map: store.recallReviewedMapSignature, changed: store.snapshot?.changedPhotoIDs ?? [], landmarks: store.recallLandmarkVisits?.id,
             flights: store.ticketFlights)
         if let cached = cache.events, cached.key == key { return cached.value }
-        let value = groupedEvents(shown, placed: placed)
+        let catalog = store.recallAirportCatalog
+        let value = RecallDayEvents.grouped(shown, placed: placed, day: day, workspace: workspace, reviews: reviews,
+            reviewedMap: store.recallMapState, landmarks: store.recallLandmarkVisits, ticketFlights: store.ticketFlights) { code in
+            catalog?.airport(iata: code)?.displayName ?? code
+        }
         cache.events = (key, value)
         return value
     }
@@ -1837,130 +1736,15 @@ struct RecallDayTimelineView: View {
               !store.flightPathPhotoIDs.contains(moment.id) else { return nil }
         return store.photoEstimates[moment.id]
     }
-    private func groupedEvents(_ shown: [TripPhotoMoment], placed: [UUID: GeoCoordinate]) -> (items: [RecallEvent], warning: String?) {
-        // Photos the owner moved here from another day stand apart, before or after the day's own by
-        // their time, grouped among themselves.
-        let photos = shown.filter { $0.time.map(day.contains) == true }
-        let movedHere = shown.filter { $0.time.map(day.contains) == false }
-        var result: [RecallEvent] = []
-        result += day.transitions.compactMap { transition in
-            transition.observationIDs.first.map { RecallEvent(sourceID: $0, start: transition.time, end: transition.time, content: .timeZone(transition)) }
-        }
-        var warning: String?
-        do {
-            var contexts = try RecallPhotoEpisodeContext.sources(in: workspace, reviews: store.snapshot?.trips.reviews ?? [], reviewedMap: store.recallMapState,
-                                                                 landmarks: store.recallLandmarkVisits)
-            // A ticket's flight: the airport it left, the flight, the airport it came down at, each its own group.
-            if !store.ticketFlights.isEmpty {
-                let catalog = store.recallAirportCatalog
-                let times = Dictionary(photos.compactMap { photo in photo.time.map { (photo.id, $0) } }, uniquingKeysWith: { first, _ in first })
-                contexts += RecallPhotoEpisodeContext.ticketFlights(store.ticketFlights, times: times) { code in
-                    catalog?.airport(iata: code)?.displayName ?? code
-                }
-            }
-            // Grouped at the places the map shows; each group still holds the photos as recorded.
-            let original = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let grouped = photos.map { moment in
-                placed[moment.id].map { TripPhotoMoment(photoID: moment.photoID, time: moment.time, coordinate: $0, locationBasis: moment.locationBasis,
-                    clockRevisionID: moment.clockRevisionID, locationRevisionID: moment.locationRevisionID, manualAnchor: moment.manualAnchor) } ?? moment
-            }
-            let fromNeighbours = Set(photos.filter { $0.coordinate == nil && placed[$0.id] != nil }.map(\.id))
-            let episodes = try RecallPhotoEpisodes.groups(
-                grouped, timeZoneID: workspace.revision.trip.timeZoneID, contexts: contexts, days: [day], placed: fromNeighbours)
-            result += episodes.map { episode in .photographs(episode.photos.map { original[$0.id] ?? $0 }, episode: episode) }
-            if !movedHere.isEmpty {
-                result += try RecallPhotoEpisodes.groups(movedHere, timeZoneID: workspace.revision.trip.timeZoneID).map { .photographs($0.photos, episode: $0) }
-            }
-        } catch {
-            // Keep every photograph reachable even if grouping cannot be validated.
-            result += (photos + movedHere).map { .photographs([$0]) }
-            warning = String(localized: "위치별 묶음을 만들지 못해 사진을 한 장씩 표시합니다. \(String(describing: error.localizedDescription))")
-        }
-        return (result.sorted(by: RecallEvent.inDayOrder), warning)
-    }
 }
 
 /// A time zone as the owner reads it: its main city in Korean where Foundation names one ("파리"),
-/// otherwise its offset from UTC at that moment.
-@MainActor enum RecallZoneName {
-    private static let cityFormatter: DateFormatter = {
-        let formatter = DateFormatter(); formatter.locale = AppLanguage.locale; formatter.dateFormat = "VVV"
-        return formatter
-    }()
-    private static func city(_ zone: TimeZone, at date: Date) -> String? {
-        cityFormatter.timeZone = zone
-        let city = cityFormatter.string(from: date)
-        cityFormatter.timeZone = TimeZone(identifier: "UTC")
-        // Foundation answers a zone with no city (UTC, Etc/GMT+3) with its word for an unknown place.
-        let unknown = cityFormatter.string(from: date)
-        return city.isEmpty || city == unknown || city.contains("/") ? nil : city
-    }
-    static func offset(seconds: Int) -> String {
-        guard seconds != 0 else { return "UTC" }
-        let minutes = abs(seconds) / 60
-        return "UTC" + (seconds < 0 ? "−" : "+") + String(minutes / 60) + (minutes % 60 == 0 ? "" : String(format: ":%02d", minutes % 60))
-    }
-    static func city(_ identifier: String, at date: Date) -> String {
-        guard let zone = TimeZone(identifier: identifier) else { return identifier }
-        return city(zone, at: date) ?? offset(seconds: zone.secondsFromGMT(for: date))
-    }
+/// otherwise its offset from UTC at that moment (`RecallWords.zoneCity`, `zoneShift`).
+enum RecallZoneName {
+    static func offset(seconds: Int) -> String { RecallWords.zoneOffset(seconds: seconds) }
+    static func city(_ identifier: String, at date: Date) -> String { RecallWords.zoneCity(identifier, at: date) }
     /// How far the clock moves going into the new zone: "−8시간", "+5시간 30분", "시차 없음".
-    nonisolated static func shift(seconds: Int) -> String {
-        let minutes = abs(seconds) / 60
-        guard minutes > 0 else { return String(localized: "시차 없음") }
-        let hours = minutes / 60, rest = minutes % 60
-        return (seconds < 0 ? "−" : "+") + (hours > 0 ? String(localized: "\(String(describing: hours))시간") : "") + (hours > 0 && rest > 0 ? " " : "") + (rest > 0 ? String(localized: "\(String(describing: rest))분") : "")
-    }
-}
-
-private struct RecallEvent: Identifiable {
-    enum Content { case photos([TripPhotoMoment], RecallPhotoEpisode?), timeZone(TripTimeZoneTransition) }
-    let sourceID: UUID
-    var id: String {
-        if case .timeZone(let transition) = content { return "zone:" + transition.id }
-        return owner.map { "block:" + $0.uuidString } ?? sourceID.uuidString
-    }
-    let start: Date
-    let end: Date
-    let content: Content
-    /// The owner's photo block these photos are, when they are one (see `JournalPhotoRuns`).
-    var owner: UUID? = nil
-    var isTimeZoneTransition: Bool {
-        if case .timeZone = content { return true }
-        return false
-    }
-    var isPhotos: Bool {
-        if case .photos = content { return true }
-        return false
-    }
-    var placeChapter: (id: String, title: String)? {
-        guard case .photos(_, let episode) = content, let episode else { return nil }
-        if let context = episode.context, context.basis == .reviewedVisit || context.basis == .stationVicinity || context.basis == .landmarkVisit {
-            return (context.id.uuidString, context.shownTitle)
-        }
-        if let name = episode.placeName, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return (episode.id.uuidString, name)
-        }
-        return nil
-    }
-    var photoContextID: UUID? {
-        if case .photos(_, let episode) = content { episode?.context?.id } else { nil }
-    }
-    var symbol: String {
-        switch content {
-        case .timeZone: "globe"
-        case .photos(_, let episode): owner != nil ? "photo.stack" : episode?.context?.basis == .ticketFlight && episode?.context?.mode == .flight ? "airplane" : "photo"
-        }
-    }
-    /// By time; a time zone change before photos taken at the same moment.
-    static func inDayOrder(_ first: Self, _ second: Self) -> Bool {
-        if first.start != second.start { return first.start < second.start }
-        if first.isTimeZoneTransition != second.isTimeZoneTransition { return first.isTimeZoneTransition }
-        return first.id < second.id
-    }
-    static func photographs(_ photos: [TripPhotoMoment], episode: RecallPhotoEpisode? = nil) -> Self {
-        Self(sourceID: photos[0].id, start: photos[0].time!, end: photos.last!.time!, content: .photos(photos, episode))
-    }
+    static func shift(seconds: Int) -> String { RecallWords.zoneShift(seconds: seconds) }
 }
 
 /// The pieces of a day's itinerary the lazy list has built. A plain object: writing it redraws nothing.
@@ -1973,30 +1757,6 @@ private struct RecallRowSlotItem: Identifiable {
     let id: RecallRowSlot
     let index: Int?
 }
-private struct RecallReadingRow: Identifiable {
-    var events: [RecallEvent]
-    let placeHeading: String?
-    let airport: AirportPlace?
-    /// The place the row is at, carried on from the row above while it continues that place.
-    var placeID: String? = nil
-    /// The own (local) name of the place the heading names, read after it where it is another name.
-    var placeOriginal: String? = nil
-    var id: String { events[0].id }
-    var start: Date { events.map(\.start).min() ?? .distantPast }
-    var end: Date { events.map(\.end).max() ?? .distantPast }
-    /// The first photo of a photo-group row: the anchor a block inserted before this row goes in front of.
-    var firstPhotoID: UUID? {
-        guard case .photos(let photos, _) = events.first?.content else { return nil }
-        return photos.first?.id
-    }
-    var photoCount: Int {
-        events.reduce(0) { count, event in if case .photos(let photos, _) = event.content { count + photos.count } else { count } }
-    }
-    func contains(_ photoID: UUID) -> Bool {
-        events.contains { if case .photos(let photos, _) = $0.content { photos.contains { $0.id == photoID } } else { false } }
-    }
-}
-
 /// What a day of the itinerary works out from the trip, kept from one drawing to the next with what it
 /// was worked out from. A plain object, so keeping it redraws nothing.
 private final class RecallDayCache {
@@ -2023,50 +1783,6 @@ private struct RecallDayBlocks {
     init(cells: [JournalCell], layout: JournalItineraryLayout) {
         self.layout = layout
         index = Dictionary(cells.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-    }
-}
-
-/// The day's photo runs (`JournalPhotoRuns`) with what the blocks' edits read: the day's photos in
-/// capture order, the app's groups of them and their times.
-struct RecallDayRuns {
-    let day: JournalPhotoDay
-    let runs: [JournalPhotoRuns.Run]
-    /// Each photo's place in `day.photoIDs`, worked out once for every run's 사진 옵션.
-    let position: [UUID: Int]
-    init(day: JournalPhotoDay, runs: [JournalPhotoRuns.Run]) {
-        self.day = day; self.runs = runs
-        position = Dictionary(day.photoIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
-    }
-    /// Whether the line in front of `anchor` (the day's end without one) names its buttons at rest: the
-    /// day's opening line, and the lines on either side of the run holding `selected`, the one in front of
-    /// the run's first photo and the one after its last (in front of the next run, or at the day's end). The
-    /// extra line a day opening with something other than photos has at its very start (`strip`) is not one
-    /// of them, nor is a line in front of a photo this day does not hold.
-    func namesButtons(before anchor: UUID?, strip: String?, selected: UUID?) -> Bool {
-        let ids = day.photoIDs
-        if let anchor, position[anchor] == nil { return false }
-        if (anchor.flatMap { position[$0] } ?? ids.count) == 0 { return true }
-        guard strip == nil, let selected, let held = runs.firstIndex(where: { $0.photoIDs.contains(selected) }) else { return false }
-        if anchor == runs[held].photoIDs.first { return true }
-        return held + 1 < runs.count ? anchor == runs[held + 1].photoIDs.first : anchor == nil
-    }
-    /// Each photo row's run: the run that begins with the row's first photo.
-    static func index(_ rowFirstPhotos: [UUID?], runs: [JournalPhotoRuns.Run]) -> [Int: Int] {
-        var runOf: [UUID: Int] = [:]
-        for (index, run) in runs.enumerated() { if let first = run.photoIDs.first, runOf[first] == nil { runOf[first] = index } }
-        var result: [Int: Int] = [:]
-        for (row, first) in rowFirstPhotos.enumerated() { if let first, let run = runOf[first] { result[row] = run } }
-        return result
-    }
-    /// The runs' rows in their own order with the time zone changes (in time order) between them: a
-    /// change goes before the first run that starts at or after it.
-    static func interleave<T>(_ pieces: [T], zones: [T], start: (T) -> Date) -> [T] {
-        var result: [T] = [], next = 0
-        for piece in pieces {
-            while next < zones.count, start(zones[next]) <= start(piece) { result.append(zones[next]); next += 1 }
-            result.append(piece)
-        }
-        return result + zones[next...]
     }
 }
 
@@ -2260,176 +1976,6 @@ private final class RecallMenuAction: NSObject {
     private let run: () -> Void
     init(_ run: @escaping () -> Void) { self.run = run }
     @MainActor @objc func fire() { run() }
-}
-
-/// Where a day's hops stand in its itinerary: each in front of the photo group it leads to, from the
-/// group before. A hop that came from an earlier day stands in front of the group it reaches (the day's
-/// first when it reaches none), and one from no group of this one in front of the day's first group; one that leaves the day's last group for a later day, or for no group, after
-/// it, as does one to a later day that left an earlier group. A hop across midnight so has a line, and
-/// its mode choices, on both of its days, never two on one.
-enum RecallHopPlacement {
-    struct Run<Hop> {
-        /// The index of the group the run leaves from; nil in front of the day's first group.
-        let from: Int?
-        /// Each hop in time order, with the group it itself leaves: the run's `from`, except for a hop that
-        /// passed over groups of the day, which leaves an earlier one.
-        let placed: [(hop: Hop, from: Int?)]
-        var hops: [Hop] { placed.map(\.hop) }
-        init(from: Int?, hops: [Hop]) { self.from = from; placed = hops.map { ($0, from) } }
-        init(from: Int?, placed: [(hop: Hop, from: Int?)]) { self.from = from; self.placed = placed }
-    }
-    struct Result<Hop> {
-        /// The hops in front of each group, by the group's index among the day's rows.
-        var before: [Int: Run<Hop>] = [:]
-        /// The hops after the day's last group.
-        var after: Run<Hop>?
-        var all: [Hop] { before.sorted { $0.key < $1.key }.flatMap(\.value.hops) + (after?.hops ?? []) }
-    }
-    /// How far a hop may start before the group it leaves, or end after the group it reaches.
-    static let slack: TimeInterval = 300
-    /// `groups`: the day's photo groups in time order, with their index among the day's rows. `spans`:
-    /// the rows that are a block of the owner's, which can take in several of the app's groups and the
-    /// hops between them; a hop that starts inside one comes right after it.
-    static func place<Hop>(_ hops: [Hop], groups: [(index: Int, start: Date, end: Date)], day: DateInterval, spans: Set<Int> = [],
-                           id: (Hop) -> String, start: (Hop) -> Date, end: (Hop) -> Date) -> Result<Hop> {
-        var result = Result<Hop>(), used = Set<String>()
-        // The group a hop reaches: the first that has not ended before the hop does, with slack.
-        func reaches(_ group: (index: Int, start: Date, end: Date), _ hop: Hop) -> Bool { group.end.addingTimeInterval(slack) >= end(hop) }
-        func take(_ wanted: (Hop) -> Bool) -> [Hop] {
-            let joined = hops.filter { !used.contains(id($0)) && wanted($0) }.sorted { start($0) < start($1) }
-            used.formUnion(joined.map(id))
-            return joined
-        }
-        var previous: (index: Int, start: Date, end: Date)?
-        for group in groups {
-            let arrives = group.start.addingTimeInterval(slack)
-            let joined: [Hop]
-            if let previous {
-                let leaves = spans.contains(previous.index) ? previous.start : previous.end.addingTimeInterval(-slack)
-                joined = take { start($0) >= leaves && start($0) < group.start && end($0) <= arrives }
-            } else {
-                // The day's first group: a hop from an earlier day that reaches it (it may end inside the
-                // group, where its positions show the new place), or one from no group that ends at this one.
-                joined = take { start($0) < group.start && end($0) > day.start
-                    && (start($0) < day.start ? reaches(group, $0) : end($0) <= arrives) }
-            }
-            if !joined.isEmpty { result.before[group.index] = Run(from: previous?.index, hops: joined) }
-            previous = group
-        }
-        // A hop from an earlier day that ends later in this one stands in front of the group it reaches, so
-        // the photos taken on the way (aboard a night flight) come after its line; it leaves no group of the
-        // day. One that reaches none (it ends after the day's last group, or on a later day) stays in front
-        // of the day's first group.
-        for hop in hops.sorted(by: { start($0) < start($1) }) where !used.contains(id(hop)) && start(hop) < day.start && end(hop) > day.start {
-            guard let target = groups.first(where: { reaches($0, hop) }) ?? groups.first else { continue }
-            used.insert(id(hop))
-            let existing = result.before[target.index]
-            result.before[target.index] = Run(from: existing?.from ?? nil, placed: ([(hop, nil)] + (existing?.placed ?? [])).sorted { start($0.hop) < start($1.hop) })
-        }
-        // A hop that spans a group of the day (the move's own positions passed that group's photos by: a
-        // rough reading set aside), or ends inside a later group (photos placed from their neighbours joined
-        // it), is no adjacent pair's: it stands in front of the group it reaches, the first after its start
-        // that has not ended before it does, and names the group it left, so it never goes missing and the
-        // rows read in time order. One that reaches no group is the day's last.
-        // A hop made inside one group stays out of the rows, as it does between two adjacent ones.
-        for hop in hops.sorted(by: { start($0) < start($1) }) where !used.contains(id(hop)) && start(hop) < day.end && end(hop) > day.start
-            && !groups.contains(where: { $0.start <= start(hop) && end(hop) <= $0.end }) {
-            guard let target = groups.first(where: { reaches($0, hop) && $0.start > start(hop) }) else { continue }
-            used.insert(id(hop))
-            // It leaves the group it left, even when it joins the run of hops that leave a later one.
-            let left = groups.last { $0.start <= start(hop) && $0.index < target.index }
-            if let existing = result.before[target.index] {
-                result.before[target.index] = Run(from: existing.from, placed: (existing.placed + [(hop, left?.index)]).sorted { start($0.hop) < start($1.hop) })
-            } else {
-                result.before[target.index] = Run(from: left?.index, hops: [hop])
-            }
-        }
-        if let last = previous {
-            // Also a hop to a later day that left before the last group, which was taken on its way: it
-            // names the group it left.
-            let leaves = spans.contains(last.index) ? last.start : last.end.addingTimeInterval(-slack)
-            let joined = take { start($0) < day.end && (start($0) >= leaves || end($0) > day.end) }
-            func left(_ hop: Hop) -> Int { (start(hop) >= leaves ? last : groups.last { $0.start <= start(hop) } ?? last).index }
-            if let first = joined.first { result.after = Run(from: left(first), placed: joined.map { ($0, left($0)) }) }
-        }
-        return result
-    }
-}
-
-/// A hop between two photo groups: one the road directions draw, one they leave out, or a route the owner
-/// drew where the app found no move (`RecallDrawnRoute.unclaimed`), which is no move of the analysis.
-private enum RecallHop: Identifiable {
-    case planned(RecallOnlineRoadPlan.Request)
-    /// `drawn`: the modes that, once saved, put the move on the map; `ends`: where it leaves and arrives.
-    case open(MovementCandidate, meters: Double, drawn: Set<TravelMode>, ends: (departs: GeoCoordinate, arrives: GeoCoordinate)?)
-    case drawn(RecallDrawnRoute)
-    var id: String {
-        switch self {
-        case .planned(let request): request.id
-        case .open(let movement, _, _, _): "open:" + movement.id.uuidString
-        case .drawn(let route): "drawn:" + route.routeID.uuidString
-        }
-    }
-    var start: Date {
-        switch self { case .planned(let request): request.start; case .open(let movement, _, _, _): movement.start; case .drawn(let route): route.span.start }
-    }
-    var end: Date {
-        switch self { case .planned(let request): request.end; case .open(let movement, _, _, _): movement.end; case .drawn(let route): route.span.end }
-    }
-    /// The move of the analysis behind the hop; nil for a route the owner drew, which stands for none.
-    var movementID: UUID? {
-        switch self { case .planned(let request): request.movementID; case .open(let movement, _, _, _): movement.id; case .drawn: nil }
-    }
-    /// Where the hop leaves and arrives, when known.
-    var ends: (departs: GeoCoordinate, arrives: GeoCoordinate)? {
-        switch self {
-        case .planned(let request): request.points.first.flatMap { first in request.points.last.map { (first.coordinate, $0.coordinate) } }
-        case .open(_, _, _, let ends): ends
-        case .drawn: nil
-        }
-    }
-    /// The hop's line in the itinerary, for scrolling to it.
-    var rowKey: String { "hop:" + id }
-    /// The plan's request for the hop; nil for a move the plan left out.
-    var request: RecallOnlineRoadPlan.Request? {
-        if case .planned(let request) = self { return request }
-        return nil
-    }
-    /// The route the owner drew, for a hop that is one.
-    var drawnRoute: RecallDrawnRoute? {
-        if case .drawn(let route) = self { return route }
-        return nil
-    }
-    /// The owner's saved choice for this hop is a review of the move (not a saved stage),
-    /// so its history and revert live in the hop's own row.
-    var keepsModeInReview: Bool {
-        switch self {
-        case .planned(let request): request.stageID == nil
-        case .open: true
-        case .drawn: false
-        }
-    }
-}
-
-/// A hop's line in the itinerary: "07:20 → 07:51 · 가 → 나 · 7.8km".
-enum RecallHopCaption {
-    /// When the hop leaves and arrives; one time when both fall in the same minute.
-    static func times(_ start: Date, _ end: Date, zoneID: String, endZoneID: String? = nil) -> String {
-        let from = RecallText.time(start, zoneID: zoneID), to = RecallText.time(end, zoneID: endZoneID ?? zoneID)
-        return from == to ? from : "\(from) → \(to)"
-    }
-    static func text(times: String, places: String, distance: String) -> String {
-        [times, places, distance].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-    /// The row's distance, after a 기타 move's name (`RecallOtherMode`): "케이블카 · 1.2km". The name
-    /// says how the move was travelled where a mode's icon says it for the others.
-    static func distance(_ distance: String, other: String?) -> String {
-        other.map { RecallOtherMode.text($0) + " · " + distance } ?? distance
-    }
-    /// A ride's legs with their modes and distances, in order: "도보 160m → 차량 3.0km → 도보 400m".
-    static func legs(_ legs: [AccessLegs.Leg], mode: TravelMode) -> String {
-        legs.map { RecallStageText.mode($0.walks ? .walking : mode) + " " + PlannedRouteText.distance($0.meters) }.joined(separator: " → ")
-    }
 }
 
 /// The name of a 기타 mode, written in its hop's row: focused as it opens, Return saves it, Escape
@@ -3132,25 +2678,9 @@ struct RecallDayHeader: View {
     /// "09:00–21:00 · 사진 120장 · 30 km 이상": the first and last photo times and, while the route is
     /// current, the day's distance as a lower bound.
     private func summary(photos: Int) -> String {
-        var parts: [String] = []
-        let statistics = store.tripStatistics(for: workspace)?.day(day.id)
-        if let first = statistics?.firstPhoto, let last = statistics?.lastPhoto {
-            let home = workspace.revision.trip.timeZoneID
-            let startZone = day.timeZoneID(at: first, fallback: home), endZone = day.timeZoneID(at: last, fallback: home)
-            let start = RecallText.time(first, zoneID: startZone), end = RecallText.time(last, zoneID: endZone)
-            var span = start == end ? start : "\(start)–\(end)"
-            // Away from home, the home zone's times beside the local ones.
-            if RecallText.homeTime(first, zoneID: startZone, home: home) != nil || RecallText.homeTime(last, zoneID: endZone, home: home) != nil {
-                let a = RecallText.time(first, zoneID: home), b = RecallText.time(last, zoneID: home)
-                span += " (" + RecallText.zoneName(home, at: first) + " " + (a == b ? a : "\(a)–\(b)") + ")"
-            }
-            parts.append(span)
-        }
-        parts.append(AppLanguage.photos(TripStatistics.grouped(photos), prefixed: true))
-        if workspace.analysis != nil, !workspace.isAnalysisStale, let meters = statistics?.meters, let distance = TripStatistics.distanceText(meters) {
-            parts.append(distance)
-        }
-        return parts.joined(separator: " · ")
+        // The core's words, as on every screen (RecallWords.daySummary).
+        RecallWords.daySummary(day, statistics: store.tripStatistics(for: workspace)?.day(day.id), photos: photos,
+                               home: workspace.revision.trip.timeZoneID, routeCurrent: workspace.analysis != nil && !workspace.isAnalysisStale)
     }
     @Environment(\.undoManager) private var undoManager
     var body: some View {

@@ -1,5 +1,8 @@
-import CryptoKit
+import Crypto
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Where the place pack the app fetches from is hosted, and which pack it trusts.
 public enum HostedPlacePackHost {

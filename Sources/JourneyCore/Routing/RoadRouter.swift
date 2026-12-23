@@ -378,7 +378,7 @@ public enum RoadRouter {
                 try Task.checkCancellation()
                 let to = path.nodeIDs[index + 1]
                 guard network.nodes[from]?.coordinate == path.geometry[index], network.nodes[to]?.coordinate == path.geometry[index + 1],
-                      let edge = graph.edges[from]?.first(where: { $0.to == to && $0.wayID == path.wayIDs[index] }) else {
+                      let edge = graph.edgeList(from: from).first(where: { $0.to == to && $0.wayID == path.wayIDs[index] }) else {
                     throw LibraryError.temporal(String(localized: "경로와 도로망의 구간 근거가 맞지 않습니다. 다시 계산하세요."))
                 }
                 let minimum = edge.distance / min(maximumMetersPerSecond, edge.maximumSpeed)
@@ -424,12 +424,22 @@ extension RoadRouter {
     /// Whether "a.0:a.1:a.2" comes before "b.0:b.1:b.2" byte by byte, as the strings would compare.
     /// Not numeric order: ':' sorts after every digit, so "123:…" comes before "12:…".
     static func edgeIDPrecedes(_ a: (Int64, Int64, Int64), _ b: (Int64, Int64, Int64)) -> Bool {
-        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 128) { buffer in
+        // Where the first part that differs has as many digits in both, its bytes compare as the numbers do.
+        let (x, y) = a.0 != b.0 ? (a.0, b.0) : a.1 != b.1 ? (a.1, b.1) : (a.2, b.2)
+        if x == y { return false }
+        if x >= 0, y >= 0, digits(x) == digits(y) { return x < y }
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 128) { buffer in
             let left = UnsafeMutableBufferPointer(rebasing: buffer[0..<64])
             let right = UnsafeMutableBufferPointer(rebasing: buffer[64..<128])
             let n = writeEdgeID(a, into: left), m = writeEdgeID(b, into: right)
             return left[..<n].lexicographicallyPrecedes(right[..<m])
         }
+    }
+
+    private static func digits(_ value: Int64) -> Int {
+        var count = 1, limit: Int64 = 10
+        while value >= limit { count += 1; if count == 19 { break }; limit *= 10 }
+        return count
     }
 
     /// The bytes of "x:y:z", at most 62 (three Int64 and two colons).
@@ -496,38 +506,175 @@ private struct TimedRouteLabel {
     }
 }
 
-private struct RouteGraph {
+/// The edges leaving each node, in one block, found by node id through one open-addressed table: what a
+/// search asks for at every step. Built once and only read from then on, so searches on several threads
+/// share it. Its pointers are good while the table is held.
+private final class NodeEdges: @unchecked Sendable {
+    struct Slot {
+        var node: Int64
+        /// Where the node's edges begin; negative in a slot no node has.
+        var start: Int32
+        /// The number of its edges, times four, plus `restricted` and `located`.
+        var packed: Int32
+        var coordinate: GeoCoordinate
+        var count: Int { Int(packed >> 2) }
+        /// A turn restriction is kept at this node.
+        var restricted: Bool { packed & 2 != 0 }
+        var located: Bool { packed & 1 != 0 }
+    }
+    // Changed only by `init`, on one thread, so the checks of each access are left out.
+    @exclusivity(unchecked) private var slots: UnsafeMutablePointer<Slot>
+    @exclusivity(unchecked) private var capacity: Int
+    @exclusivity(unchecked) private var shift: UInt64
+    private var nodeCount = 0
+    let edges: UnsafeMutableBufferPointer<RouteEdge>
+    private static let nowhere = Slot(node: 0, start: -1, packed: 0, coordinate: try! GeoCoordinate(latitude: 0, longitude: 0))
+
+    /// `runs`: the edges in the order they are made; a node's are kept in that order, then sorted.
+    /// `also`: nodes listed even when no edge leaves them.
+    init(_ runs: [[RouteEdge]], also: [Int64] = [], restricted: (Int64) -> Bool, coordinate: @escaping (Int64) -> GeoCoordinate?, width: Int = 1) throws {
+        capacity = 64; shift = 58
+        slots = .allocate(capacity: 64)
+        slots.initialize(repeating: Self.nowhere, count: 64)
+        let total = runs.reduce(0) { $0 + $1.count }
+        edges = .allocate(capacity: total)
+        for node in also { _ = place(of: node) }
+        for run in runs {
+            try Task.checkCancellation()
+            for edge in run {
+                // Found first: giving a node its slot may move the table.
+                let index = place(of: edge.from)
+                slots[index].packed += 4
+            }
+        }
+        var next: Int32 = 0
+        for index in 0..<capacity where slots[index].start >= 0 {
+            slots[index].start = next
+            next += slots[index].packed >> 2
+            slots[index].packed = 0
+        }
+        for run in runs {
+            try Task.checkCancellation()
+            for edge in run {
+                let slot = slots + place(of: edge.from)
+                (edges.baseAddress! + Int(slot.pointee.start) + Int(slot.pointee.packed >> 2)).initialize(to: edge)
+                slot.pointee.packed += 4
+            }
+        }
+        for index in 0..<capacity where slots[index].start >= 0 && restricted(slots[index].node) { slots[index].packed |= 2 }
+        // Each part finishes slots, and the edges of their nodes, that no other part touches.
+        let slots = Shared(slots), edges = Shared(self.edges), capacity = capacity
+        let look = Shared(coordinate)
+        let parts = width > 1 && total >= 16_384 ? width * 4 : 1
+        func finish(_ part: Int) throws {
+            for index in (capacity * part / parts)..<(capacity * (part + 1) / parts) {
+                if index.isMultiple(of: 4096) { try Task.checkCancellation() }
+                let slot = slots.value + index
+                guard slot.pointee.start >= 0 else { continue }
+                if let coordinate = look.value(slot.pointee.node) { slot.pointee.coordinate = coordinate; slot.pointee.packed |= 1 }
+                let start = Int(slot.pointee.start), count = slot.pointee.count
+                if count > 1 {
+                    var own = UnsafeMutableBufferPointer(rebasing: edges.value[start..<(start + count)])
+                    own.sort(by: RouteEdge.precedes)
+                }
+            }
+        }
+        if parts == 1 { try finish(0) } else { let _: [Void] = try ParallelWork.orderedMap(Array(0..<parts), width: width) { try finish($0) } }
+    }
+    /// Hands a value to the parts of `init`, which wait for one another.
+    private struct Shared<Value>: @unchecked Sendable { let value: Value; init(_ value: Value) { self.value = value } }
+
+    deinit { slots.deallocate(); edges.deallocate() }
+
+    @inline(__always) private func home(_ node: Int64) -> Int { Int((UInt64(bitPattern: node) &* 0x9E37_79B9_7F4A_7C15) >> shift) }
+
+    /// The slot of a node, given one when it has none.
+    private func place(of node: Int64) -> Int {
+        var index = home(node)
+        while slots[index].start >= 0 {
+            if slots[index].node == node { return index }
+            index = (index + 1) & (capacity - 1)
+        }
+        if (nodeCount + 1) * 3 > capacity * 2 {
+            let old = slots, count = capacity
+            capacity *= 2; shift -= 1
+            slots = .allocate(capacity: capacity)
+            slots.initialize(repeating: Self.nowhere, count: capacity)
+            for from in 0..<count where old[from].start >= 0 {
+                var to = home(old[from].node)
+                while slots[to].start >= 0 { to = (to + 1) & (capacity - 1) }
+                slots[to] = old[from]
+            }
+            old.deallocate()
+            index = home(node)
+            while slots[index].start >= 0 { index = (index + 1) & (capacity - 1) }
+        }
+        slots[index].node = node; slots[index].start = 0; slots[index].packed = 0
+        nodeCount += 1
+        return index
+    }
+
+    @inline(__always) func find(_ node: Int64) -> UnsafePointer<Slot>? {
+        var index = home(node)
+        while true {
+            let slot = slots + index
+            if slot.pointee.start < 0 { return nil }
+            if slot.pointee.node == node { return UnsafePointer(slot) }
+            index = (index + 1) & (capacity - 1)
+        }
+    }
+    @inline(__always) func edges(of slot: UnsafePointer<Slot>) -> UnsafeBufferPointer<RouteEdge> {
+        let count = slot.pointee.count
+        return count == 0 ? .init(start: nil, count: 0) : .init(start: UnsafePointer(edges.baseAddress! + Int(slot.pointee.start)), count: count)
+    }
+    var nodes: [Int64] { (0..<capacity).compactMap { slots[$0].start >= 0 ? slots[$0].node : nil } }
+}
+
+private struct RouteGraph: Sendable {
     let nodes: [Int64: NetworkNode]
-    let edges: [Int64: [RouteEdge]]
+    private let table: NodeEdges
     let rules: [Int64: [TurnRule]]
     let mode: RoadMode
     let warnings: [String]
     /// Ways left out because a restriction on them cannot be evaluated: an overlay leaves them out too.
     let closedWays: Set<Int64>
-    /// What one hop lays over the graph: its virtual nodes, and the edge lists of every node on a way
-    /// they split. Looked up before `nodes` and `edges`, which are built once for an area and shared.
+    /// What one hop or journey lays over the graph: its virtual nodes, and the edge lists of every node on
+    /// a way they split. Looked up before `nodes` and `table`, which are built once for an area and shared.
     private var laidNodes: [Int64: NetworkNode] = [:]
-    private var laidEdges: [Int64: [RouteEdge]] = [:]
+    private var laid: NodeEdges?
     func node(_ id: Int64) -> NetworkNode? { laidNodes.isEmpty ? nodes[id] : laidNodes[id] ?? nodes[id] }
-    func edges(from id: Int64) -> [RouteEdge] { laidEdges.isEmpty ? edges[id] ?? [] : laidEdges[id] ?? edges[id] ?? [] }
+    func edgeList(from id: Int64) -> [RouteEdge] {
+        withExtendedLifetime(self) {
+            if let laid, let slot = laid.find(id) { return Array(laid.edges(of: slot)) }
+            return table.find(id).map { Array(table.edges(of: $0)) } ?? []
+        }
+    }
+    /// The highest speed of any edge of the area, at least `minimum`.
+    func fastest(atLeast minimum: Double) -> Double {
+        withExtendedLifetime(table) { table.edges.reduce(minimum) { max($0, $1.maximumSpeed) } }
+    }
 
     /// This graph with virtual nodes inserted in some of its ways (`ways` with their new node lists):
     /// the graph `init` builds from the network with those ways replaced, without building it again.
     /// Only the nodes of the replaced ways get new edge lists, made and ordered as `init` makes them.
-    func laying(nodes added: [Int64: NetworkNode], ways: [NetworkWay]) throws -> RouteGraph {
+    /// What was laid over it before is let go of.
+    func laying(nodes added: [Int64: NetworkNode], ways: [NetworkWay], isCancelled: () -> Bool = { Task.isCancelled }) throws -> RouteGraph {
         var copy = self
         let edited = Set(ways.map(\.id))
-        var adjacency: [Int64: [RouteEdge]] = [:]
-        for way in ways {
-            for id in way.nodeIDs where adjacency[id] == nil {
-                adjacency[id] = (edges[id] ?? []).filter { !edited.contains($0.wayID) }
+        var kept: [RouteEdge] = [], touched: [Int64] = [], seen = Set<Int64>()
+        withExtendedLifetime(table) {
+            for way in ways {
+                for id in way.nodeIDs where seen.insert(id).inserted {
+                    touched.append(id)
+                    if let slot = table.find(id) { for edge in table.edges(of: slot) where !edited.contains(edge.wayID) { kept.append(edge) } }
+                }
             }
         }
         for way in ways where !closedWays.contains(way.id) {
-            try Self.addEdges(of: way, mode: mode, node: { added[$0] ?? nodes[$0] }, to: &adjacency)
+            try Self.addEdges(of: way, mode: mode, node: { added[$0] ?? nodes[$0] }, isCancelled: isCancelled) { kept.append($0) }
         }
         copy.laidNodes = added
-        copy.laidEdges = adjacency.mapValues { $0.count > 1 ? $0.sorted(by: RouteEdge.precedes) : $0 }
+        copy.laid = try NodeEdges([kept], also: touched, restricted: { rules[$0] != nil }, coordinate: { (added[$0] ?? nodes[$0])?.coordinate })
         return copy
     }
 
@@ -535,7 +682,7 @@ private struct RouteGraph {
     func isSame(as other: RouteGraph) -> Bool {
         guard mode == other.mode, closedWays == other.closedWays, warnings == other.warnings,
               nodes.count + laidNodes.keys.filter({ nodes[$0] == nil }).count == other.nodes.count else { return false }
-        for id in Set(edges.keys).union(laidEdges.keys).union(other.edges.keys) where edges(from: id) != other.edges(from: id) { return false }
+        for id in Set(table.nodes).union(laid?.nodes ?? []).union(other.table.nodes) where edgeList(from: id) != other.edgeList(from: id) { return false }
         return laidNodes.allSatisfy { other.nodes[$0.key] == $0.value }
     }
 
@@ -576,23 +723,20 @@ private struct RouteGraph {
             let rule = TurnRule(from: from[0].ref, via: via[0].ref, to: to[0].ref, only: value.hasPrefix("only_"), uTurn: value.contains("u_turn"))
             turns[rule.via, default: []].append(rule)
         }
-        let width = RoutingTuning.workers
-        if width > 1, network.ways.count >= 8192 {
-            edges = try Self.adjacency(of: network, closed: closed, mode: mode, excluding: areas, width: width)
-        } else {
-            var adjacency: [Int64: [RouteEdge]] = [:]
-            for way in network.ways where !closed.contains(way.id) {
+        // The ways are worked on in runs side by side; a node's edges are gathered run by run, in the order
+        // one way after another appends them, and sorted.
+        let width = RoutingTuning.workers, ways = network.ways, open = closed
+        let runs = width > 1 && ways.count >= 8192 ? min(width * 4, max(1, ways.count / 2048)) : 1
+        func edges(ofRun run: Int) throws -> [RouteEdge] {
+            var out: [RouteEdge] = []
+            for position in (ways.count * run / runs)..<(ways.count * (run + 1) / runs) where !open.contains(ways[position].id) {
                 try Task.checkCancellation()
-                try Self.addEdges(of: way, mode: mode, node: { network.nodes[$0] }, excluding: areas, to: &adjacency)
+                try Self.addEdges(of: ways[position], mode: mode, node: { network.nodes[$0] }, excluding: areas) { out.append($0) }
             }
-            var sorted = 0
-            for index in adjacency.values.indices where adjacency.values[index].count > 1 {
-                sorted += 1
-                if sorted.isMultiple(of: 4096) { try Task.checkCancellation() }
-                adjacency.values[index].sort(by: RouteEdge.precedes)
-            }
-            edges = adjacency
+            return out
         }
+        let made = runs == 1 ? [try edges(ofRun: 0)] : try ParallelWork.orderedMap(Array(0..<runs), width: width) { try edges(ofRun: $0) }
+        table = try NodeEdges(made, restricted: { turns[$0] != nil }, coordinate: { network.nodes[$0]?.coordinate }, width: width)
         try Task.checkCancellation()
         self.mode = mode
         nodes = network.nodes
@@ -601,46 +745,10 @@ private struct RouteGraph {
         closedWays = closed
     }
 
-    /// The edges of every open way by the node they leave, each node's in the order `RouteEdge.precedes`:
-    /// the same lists the one-way-at-a-time loop makes. The ways are worked on in runs side by side, each
-    /// run sharing out its edges by the node they leave; each share then gathers its edges run by run,
-    /// so a node's edges come in the order the plain loop appends them, and are sorted as it sorts them.
-    private static func adjacency(of network: RoadNetwork, closed: Set<Int64>, mode: RoadMode, excluding areas: [RouteExclusionArea],
-                                  width: Int) throws -> [Int64: [RouteEdge]] {
-        let ways = network.ways
-        let runs = min(width * 4, max(1, ways.count / 2048))
-        let shares = width * 2
-        func share(_ node: Int64) -> Int { Int(UInt64(bitPattern: node) % UInt64(shares)) }
-        let made: [[[RouteEdge]]] = try ParallelWork.orderedMap(Array(0..<runs), width: width) { run in
-            var out = Array(repeating: [RouteEdge](), count: shares)
-            for position in (ways.count * run / runs)..<(ways.count * (run + 1) / runs) where !closed.contains(ways[position].id) {
-                try addEdges(of: ways[position], mode: mode, node: { network.nodes[$0] }, excluding: areas) { out[share($0.from)].append($0) }
-            }
-            return out
-        }
-        let gathered: [[Int64: [RouteEdge]]] = try ParallelWork.orderedMap(Array(0..<shares), width: width) { part in
-            var adjacency: [Int64: [RouteEdge]] = [:]
-            for run in made { for edge in run[part] { adjacency[edge.from, default: []].append(edge) } }
-            for index in adjacency.values.indices where adjacency.values[index].count > 1 { adjacency.values[index].sort(by: RouteEdge.precedes) }
-            return adjacency
-        }
-        var adjacency: [Int64: [RouteEdge]] = [:]
-        adjacency.reserveCapacity(gathered.reduce(0) { $0 + $1.count })
-        for part in gathered { for (node, list) in part { adjacency[node] = list } }
-        return adjacency
-    }
-
-    /// The directed edges of one way under a mode's access and speed rules, appended to `adjacency`.
-    /// The one place edges are made: for a whole network, and for the ways an overlay replaces.
-    fileprivate static func addEdges(of way: NetworkWay, mode: RoadMode, node: (Int64) -> NetworkNode?,
-                                     excluding areas: [RouteExclusionArea] = [], to adjacency: inout [Int64: [RouteEdge]],
-                                     isCancelled: () -> Bool = { Task.isCancelled }) throws {
-        try addEdges(of: way, mode: mode, node: node, excluding: areas, isCancelled: isCancelled) { adjacency[$0.from, default: []].append($0) }
-    }
-
-    /// The directed edges of one way, each handed to `emit` in the order they are made.
+    /// The directed edges of one way under a mode's access and speed rules, each handed to `emit` in the
+    /// order they are made. The one place edges are made: for a whole network, and for the ways an overlay replaces.
     private static func addEdges(of way: NetworkWay, mode: RoadMode, node: (Int64) -> NetworkNode?,
-                                 excluding areas: [RouteExclusionArea], isCancelled: () -> Bool = { Task.isCancelled },
+                                 excluding areas: [RouteExclusionArea] = [], isCancelled: () -> Bool = { Task.isCancelled },
                                  emit: (RouteEdge) -> Void) throws {
         let directions = NetworkAccess.directions(tags: way.tags, mode: mode)
         guard !directions.isEmpty else { return }
@@ -683,80 +791,149 @@ private struct RouteGraph {
 
     func shortest(through choices: [[Int64: Double]], excluding: Set<RoadRouter.Navigator.EdgeKey>, maximumVisitedStates: Int,
         enforceTurns: Bool = true) throws -> RouteSolution? {
-        var queue = RouteHeap()
-        var distances: [RouteState: Double] = [:]
-        var predecessors: [RouteState: (RouteState, RouteEdge?)] = [:]
-        // The next observation must be matched before reaching any later one.
-        // Straight distance to an allowed snap plus its snap cost is a lower
-        // bound on that leg. Add the independent minima of later legs so
-        // matching an intermediate waypoint doesn't lose priority to detours
-        // still searching for it. This only orders the queue; the network,
-        // directions, turns, and ordered matches stay unchanged.
+        let left = Array(excluding)
+        // Road speeds differ by way for cars. Keep equal-distance driving alternatives
+        // distinct here; the time-budget search below compares actual durations.
+        guard let found = try search(through: choices, snapWeight: 4, goalLimit: 8, maximumVisitedStates: maximumVisitedStates,
+            enforceTurns: enforceTurns, isCancelled: { Task.isCancelled }, step: { edge, _ in
+                // One edge at most in practice: compared, not hashed.
+                for key in left where key.from == edge.from && key.to == edge.to && key.wayID == edge.wayID { return nil }
+                return edge.distance
+            }) else { return nil }
+        var durations = Array(repeating: 0.0, count: choices.count - 1)
+        // Summed from the last edge back, leg by leg.
+        var leg = choices.count - 2
+        for index in found.edges.indices.reversed() {
+            while found.indices[leg] > index { leg -= 1 }
+            durations[leg] += found.edges[index].distance / found.edges[index].maximumSpeed
+        }
+        return RouteSolution(edges: found.edges, chosen: found.chosen, indices: found.indices, score: found.cost, legDurations: durations)
+    }
+
+    /// The cheapest path visiting one choice of every group in order: the search both `shortest` and
+    /// `Navigator.route` make. `step` is the cost of an edge taken from a state that came from the node
+    /// given with it, or nil when the edge may not be taken.
+    ///
+    /// The next observation must be matched before reaching any later one.
+    /// Straight distance to an allowed snap plus its snap cost is a lower
+    /// bound on that leg. Add the independent minima of later legs so
+    /// matching an intermediate waypoint doesn't lose priority to detours
+    /// still searching for it. This only orders the queue; the network,
+    /// directions, turns, and ordered matches stay unchanged. Groups of more
+    /// than `goalLimit` choices are given no bound.
+    @inline(__always)
+    fileprivate func search(through choices: [[Int64: Double]], snapWeight: Double, goalLimit: Int, maximumVisitedStates: Int,
+        enforceTurns: Bool, isCancelled: () -> Bool,
+        step: (RouteEdge, Int64?) -> Double?) throws -> (edges: [RouteEdge], chosen: [Int64], indices: [Int], cost: Double)? {
+        let table = table, laid = laid
+        defer { withExtendedLifetime((table, laid)) {} }
+        // Each state seen gets a number, and its cost, the edge it was reached by, its bound to the goals
+        // and where its node's edges are live in arrays by that number.
+        typealias Slot = UnsafePointer<NodeEdges.Slot>
+        struct Place { var slot: Slot?; var isLaid: Bool }
+        struct Reached { var cost: Double; var estimate: Double; var previous: Int32; var hasEdge: Bool; var place: Place }
+        let numbers = StateNumbers()
+        var reached: [Reached] = [], arrivals: [RouteEdge?] = []
+        // Cars keep one state for each way into a node: its bound is the same for all of them.
+        let bounds = StateNumbers()
+        var boundOf: [Double] = []
+        var queue = SearchHeap()
+
+        func place(of node: Int64) -> Place {
+            if let laid, let slot = laid.find(node) { return Place(slot: slot, isLaid: true) }
+            return Place(slot: table.find(node), isLaid: false)
+        }
+        func coordinate(_ node: Int64, _ place: Place) -> GeoCoordinate? {
+            if let slot = place.slot, slot.pointee.located { return slot.pointee.coordinate }
+            return self.node(node)?.coordinate
+        }
         let goals = choices.dropFirst().map { group -> [(GeoCoordinate, Double)] in
-            guard group.count <= 8 else { return [] }
-            return group.compactMap { node, distance in self.node(node).map { ($0.coordinate, 4 * distance) } }
+            guard group.count <= goalLimit else { return [] }
+            return group.compactMap { node, distance in self.node(node).map { ($0.coordinate, snapWeight * distance) } }
+        }
+        // The snap of a node in each group: small groups are looked through one by one.
+        let groups = choices.map { group in (list: group.count <= 12 ? group.map { ($0.key, $0.value) } : [], whole: group) }
+        func snap(of node: Int64, in group: Int) -> Double? {
+            if groups[group].whole.count > 12 { return groups[group].whole[node] }
+            for choice in groups[group].list where choice.0 == node { return choice.1 }
+            return nil
         }
         func lowerBound(from coordinate: GeoCoordinate, to group: [(GeoCoordinate, Double)]) -> Double {
-            group.reduce(Double.infinity) { best, goal in
-                min(best, GeoMath.distance(coordinate, goal.0) * 0.999999999 + goal.1)
-            }
+            var best = Double.infinity
+            for goal in group { best = min(best, GeoMath.distance(coordinate, goal.0) * 0.999999999 + goal.1) }
+            return best
         }
         var suffix = Array(repeating: 0.0, count: goals.count)
         for i in goals.indices.dropLast().reversed() {
             let from = goals[i], to = goals[i + 1]
-            let minimum = from.isEmpty || to.isEmpty ? 0 : from.map { lowerBound(from: $0.0, to: to) }.min() ?? 0
-            suffix[i] = suffix[i + 1] + minimum
+            suffix[i] = suffix[i + 1] + (from.isEmpty || to.isEmpty ? 0 : from.map { lowerBound(from: $0.0, to: to) }.min() ?? 0)
         }
-        func entry(_ state: RouteState, cost: Double) -> RouteEntry {
-            guard state.progress < goals.count, let coordinate = self.node(state.node)?.coordinate else {
-                return RouteEntry(state: state, distance: cost)
+        /// What is left to the goals from a state, worked out once when the state is first seen.
+        func estimate(_ state: RouteState, _ place: Place) -> Double {
+            guard state.progress < goals.count else { return 0 }
+            func work() -> Double {
+                guard let coordinate = coordinate(state.node, place) else { return 0 }
+                let next = goals[state.progress]
+                return (next.isEmpty ? 0 : lowerBound(from: coordinate, to: next)) + suffix[state.progress]
             }
-            let next = goals[state.progress]
-            let bound = (next.isEmpty ? 0 : lowerBound(from: coordinate, to: next)) + suffix[state.progress]
-            return RouteEntry(state: state, distance: cost, remainingEstimate: bound)
+            guard state.way != nil else { return work() }
+            let (id, isNew) = bounds.number(of: RouteState(node: state.node, previous: nil, way: nil, progress: state.progress))
+            if isNew { boundOf.append(work()) }
+            return boundOf[Int(id)]
+        }
+        /// Keeps a cheaper way to a state, reached from `from` (by `edge`, or by matching a waypoint).
+        func reach(_ state: RouteState, at place: Place, cost: Double, from: Int32, by edge: RouteEdge?) {
+            let (id, isNew) = numbers.number(of: state), at = Int(id)
+            if isNew {
+                reached.append(Reached(cost: .infinity, estimate: estimate(state, place), previous: -1, hasEdge: false, place: place))
+                arrivals.append(nil)
+            }
+            guard cost < reached[at].cost else { return }
+            reached[at].cost = cost; reached[at].previous = from
+            arrivals[at] = edge
+            queue.push(.init(total: cost + reached[at].estimate, distance: cost, node: state.node, way: state.way ?? 0, id: id))
         }
         for node in choices[0].keys.sorted() {
-            let start = RouteState(node: node, previous: nil, way: nil, progress: 0)
-            let cost = (choices[0][node] ?? 0) * 4
-            distances[start] = cost; queue.push(entry(start, cost: cost))
+            reach(RouteState(node: node, previous: nil, way: nil, progress: 0), at: place(of: node),
+                cost: (choices[0][node] ?? 0) * snapWeight, from: -1, by: nil)
         }
         var visited = 0
+        if isCancelled() { throw CancellationError() }
         while let current = queue.pop() {
-            try Task.checkCancellation()
-            guard current.distance == distances[current.state] else { continue }
+            guard current.distance == reached[Int(current.id)].cost else { continue }
             visited += 1
+            if visited & 1023 == 0, isCancelled() { throw CancellationError() }
             guard visited <= maximumVisitedStates else { throw RoadRouter.SearchLimitExceeded() }
-            let state = current.state
+            let state = numbers.states[Int(current.id)]
             if state.progress == choices.count - 1 {
-                var path: [RouteEdge] = [], chosen: [Int64] = [], reverseOffsets: [Int] = [], cursor = state
-                var durations = Array(repeating: 0.0, count: choices.count - 1)
-                while let previous = predecessors[cursor] {
-                    if let edge = previous.1 {
-                        path.append(edge)
-                        durations[previous.0.progress] += edge.distance / edge.maximumSpeed
-                    } else { chosen.append(cursor.node); reverseOffsets.append(path.count) }
-                    cursor = previous.0
+                var path: [RouteEdge] = [], chosen: [Int64] = [], offsets: [Int] = [], cursor = current.id
+                while reached[Int(cursor)].previous >= 0 {
+                    if let edge = arrivals[Int(cursor)] { path.append(edge) } else { chosen.append(numbers.states[Int(cursor)].node); offsets.append(path.count) }
+                    cursor = reached[Int(cursor)].previous
                 }
-                chosen.append(cursor.node)
-                return RouteSolution(edges: path.reversed(), chosen: chosen.reversed(), indices: [0] + reverseOffsets.reversed().map { path.count - $0 }, score: current.distance, legDurations: durations)
+                chosen.append(numbers.states[Int(cursor)].node)
+                let count = path.count
+                path.reverse(); chosen.reverse()
+                return (path, chosen, [0] + offsets.reversed().map { count - $0 }, current.distance)
             }
-            if let snapDistance = choices[state.progress + 1][state.node] {
-                let matched = RouteState(node: state.node, previous: state.previous, way: state.way, progress: state.progress + 1)
-                let cost = current.distance + snapDistance * 4
-                if cost < (distances[matched] ?? .infinity) {
-                    distances[matched] = cost; predecessors[matched] = (state, nil)
-                    queue.push(entry(matched, cost: cost))
-                }
+            let here = reached[Int(current.id)].place
+            if let snap = snap(of: state.node, in: state.progress + 1) {
+                reach(RouteState(node: state.node, previous: state.previous, way: state.way, progress: state.progress + 1), at: here,
+                    cost: current.distance + snap * snapWeight, from: current.id, by: nil)
             }
-            for edge in edges(from: state.node) where (excluding.isEmpty || !excluding.contains(edge.key)) && (!enforceTurns || permits(edge, after: state)) {
-                // Road speeds differ by way for cars. Keep equal-distance driving alternatives
-                // distinct here; the time-budget search below compares actual durations.
-                let next = arrival(on: edge, progress: state.progress, trackTurns: enforceTurns, merge: mode != .driving)
-                let cost = current.distance + edge.distance
-                if cost < (distances[next] ?? .infinity) {
-                    distances[next] = cost; predecessors[next] = (state, edge)
-                    queue.push(entry(next, cost: cost))
+            guard let slot = here.slot else { continue }
+            let checksTurns = enforceTurns && slot.pointee.restricted
+            for edge in here.isLaid ? laid!.edges(of: slot) : table.edges(of: slot) {
+                guard let step = step(edge, state.previous), !checksTurns || permits(edge, after: state) else { continue }
+                let there = place(of: edge.to)
+                // `arrival`, with the rules of the node looked up only where it has any.
+                let next: RouteState
+                if mode != .driving, !enforceTurns || there.slot.map({ !$0.pointee.restricted }) ?? false {
+                    next = RouteState(node: edge.to, previous: nil, way: nil, progress: state.progress)
+                } else {
+                    next = arrival(on: edge, progress: state.progress, trackTurns: enforceTurns, merge: mode != .driving)
                 }
+                reach(next, at: there, cost: current.distance + step, from: current.id, by: edge)
             }
         }
         return nil
@@ -808,7 +985,7 @@ private struct RouteGraph {
                 try insert(.init(state: .init(node: state.node, previous: state.previous, way: state.way, progress: state.progress + 1),
                     score: label.score + distance * 4, leg: 0, total: label.total, predecessor: entry.label, edge: nil))
             }
-            for edge in edges(from: state.node) where permits(edge, after: state) {
+            for edge in edgeList(from: state.node) where permits(edge, after: state) {
                 let seconds = edge.distance / edge.maximumSpeed
                 let leg = legs == nil ? 0 : label.leg + seconds
                 let total = elapsed == nil ? 0 : label.total + seconds
@@ -876,46 +1053,99 @@ private struct RouteHeap {
     }
 }
 
-/// `RouteHeap` for `Navigator.route`: entries carry a state's number instead of the state, and are
-/// ordered exactly as `RouteHeap` orders them (bound, cost, node, way).
-private struct NavigatorHeap {
+/// The states a search has seen, numbered in the order it first saw them.
+private final class StateNumbers {
+    // One search owns it and calls one method at a time, so the checks of each access are left out.
+    @exclusivity(unchecked) private(set) var states: [RouteState] = []
+    /// A state's number plus one in the low half, bits of its hash in the high half; zero when free.
+    @exclusivity(unchecked) private var slots: UnsafeMutablePointer<UInt64>
+    @exclusivity(unchecked) private var capacity = 1024
+    init() { slots = .allocate(capacity: 1024); slots.initialize(repeating: 0, count: 1024) }
+    deinit { slots.deallocate() }
+
+    @inline(__always) private static func hash(_ state: RouteState) -> UInt64 {
+        var h = UInt64(bitPattern: state.node) &* 0x9E37_79B9_7F4A_7C15
+            ^ UInt64(bitPattern: state.previous ?? -1) &* 0xC2B2_AE3D_27D4_EB4F
+            ^ UInt64(bitPattern: state.way ?? -1) &* 0x1656_67B1_9E37_79F9
+            ^ UInt64(bitPattern: Int64(state.progress))
+        h = (h ^ (h >> 32)) &* 0xFF51_AFD7_ED55_8CCD
+        return h ^ (h >> 29)
+    }
+
+    @inline(__always) func number(of state: RouteState) -> (id: Int32, isNew: Bool) {
+        let hash = Self.hash(state), tag = hash & 0xFFFF_FFFF_0000_0000
+        var index = Int(hash & UInt64(capacity - 1))
+        while slots[index] != 0 {
+            let slot = slots[index]
+            if slot & 0xFFFF_FFFF_0000_0000 == tag {
+                let id = Int(slot & 0xFFFF_FFFF) - 1
+                if states[id] == state { return (Int32(id), false) }
+            }
+            index = (index + 1) & (capacity - 1)
+        }
+        states.append(state)
+        slots[index] = tag | UInt64(states.count)
+        if states.count * 2 > capacity { grow() }
+        return (Int32(states.count - 1), true)
+    }
+
+    private func grow() {
+        slots.deallocate()
+        capacity *= 4
+        slots = .allocate(capacity: capacity); slots.initialize(repeating: 0, count: capacity)
+        for (id, state) in states.enumerated() {
+            let hash = Self.hash(state)
+            var index = Int(hash & UInt64(capacity - 1))
+            while slots[index] != 0 { index = (index + 1) & (capacity - 1) }
+            slots[index] = hash & 0xFFFF_FFFF_0000_0000 | UInt64(id + 1)
+        }
+    }
+}
+
+/// `RouteHeap` for `RouteGraph.search` and `Navigator.reach`: entries carry a state's number instead of
+/// the state, and are ordered exactly as `RouteHeap` orders them (cost with its bound, cost, node, way).
+private struct SearchHeap {
     struct Entry {
-        let id: Int32
-        let node: Int64
-        let way: Int64?
+        let total: Double
         let distance: Double
-        let remainingEstimate: Double
+        let node: Int64
+        let way: Int64
+        let id: Int32
     }
     private var items: [Entry] = []
     mutating func push(_ value: Entry) {
         items.append(value)
-        var index = items.count - 1
-        while index > 0 {
-            let parent = (index - 1) / 2
-            guard precedes(items[index], items[parent]) else { break }
-            items.swapAt(index, parent); index = parent
+        items.withUnsafeMutableBufferPointer { items in
+            var index = items.count - 1
+            while index > 0 {
+                let parent = (index - 1) / 2
+                guard Self.precedes(value, items[parent]) else { break }
+                items[index] = items[parent]; index = parent
+            }
+            items[index] = value
         }
     }
     mutating func pop() -> Entry? {
         guard let first = items.first else { return nil }
         let last = items.removeLast()
         guard !items.isEmpty else { return first }
-        items[0] = last
-        var index = 0
-        while index * 2 + 1 < items.count {
-            let left = index * 2 + 1, right = left + 1
-            let child = right < items.count && precedes(items[right], items[left]) ? right : left
-            guard precedes(items[child], items[index]) else { break }
-            items.swapAt(index, child); index = child
+        items.withUnsafeMutableBufferPointer { items in
+            var index = 0
+            while index * 2 + 1 < items.count {
+                let left = index * 2 + 1, right = left + 1
+                let child = right < items.count && Self.precedes(items[right], items[left]) ? right : left
+                guard Self.precedes(items[child], last) else { break }
+                items[index] = items[child]; index = child
+            }
+            items[index] = last
         }
         return first
     }
-    private func precedes(_ a: Entry, _ b: Entry) -> Bool {
-        let aEstimate = a.distance + a.remainingEstimate, bEstimate = b.distance + b.remainingEstimate
-        if aEstimate != bEstimate { return aEstimate < bEstimate }
+    @inline(__always) private static func precedes(_ a: Entry, _ b: Entry) -> Bool {
+        if a.total != b.total { return a.total < b.total }
         if a.distance != b.distance { return a.distance < b.distance }
         if a.node != b.node { return a.node < b.node }
-        return (a.way ?? 0) < (b.way ?? 0)
+        return a.way < b.way
     }
 }
 
@@ -946,11 +1176,6 @@ extension RoadRouter {
         let speedOverride: Double?
         let fastest: Double
         var mode: RoadMode { graph.mode }
-        /// The virtual nodes one journey puts on the graph, and the edge lists of every node on a way
-        /// they split. Looked up before the graph, which is built once and shared by every journey.
-        private var splicedNodes: [Int64: NetworkNode] = [:]
-        private var splicedEdges: [Int64: [RouteEdge]] = [:]
-
         init(network: RoadNetwork, mode: RoadMode, speedOverride: Double? = nil) throws {
             try self.init(graph: RouteGraph(network: network, mode: mode), speedOverride: speedOverride)
         }
@@ -958,7 +1183,11 @@ extension RoadRouter {
         fileprivate init(graph: RouteGraph, speedOverride: Double?) {
             self.graph = graph
             self.speedOverride = speedOverride
-            fastest = speedOverride ?? graph.edges.values.reduce(1.0) { best, list in list.reduce(best) { max($0, $1.maximumSpeed) } }
+            fastest = speedOverride ?? graph.fastest(atLeast: 1)
+        }
+
+        private init(graph: RouteGraph, speedOverride: Double?, fastest: Double) {
+            self.graph = graph; self.speedOverride = speedOverride; self.fastest = fastest
         }
 
         /// The navigator over the graph an index shares with the hops attached to it (built once for the area).
@@ -972,26 +1201,10 @@ extension RoadRouter {
         /// split ways get new edge lists; a way's speed and access are its own, so `fastest` stands.
         /// It stops with `CancellationError` where `isCancelled` says so, as `splice` does.
         func spliced(_ splice: NetworkSplice, isCancelled: () -> Bool = { Task.isCancelled }) throws -> Navigator {
-            var copy = self
-            let edited = Set(splice.ways.map(\.id))
-            var adjacency: [Int64: [RouteEdge]] = [:]
-            for way in splice.ways {
-                for id in way.nodeIDs where adjacency[id] == nil {
-                    adjacency[id] = (graph.edges[id] ?? []).filter { !edited.contains($0.wayID) }
-                }
-            }
-            for way in splice.ways where !graph.closedWays.contains(way.id) {
-                try RouteGraph.addEdges(of: way, mode: graph.mode, node: { splice.nodes[$0] ?? graph.nodes[$0] }, to: &adjacency, isCancelled: isCancelled)
-            }
-            copy.splicedNodes = splice.nodes
-            copy.splicedEdges = adjacency.mapValues { $0.sorted(by: RouteEdge.precedes) }
-            return copy
+            Navigator(graph: try graph.laying(nodes: splice.nodes, ways: splice.ways, isCancelled: isCancelled), speedOverride: speedOverride, fastest: fastest)
         }
 
-        private func node(_ id: Int64) -> NetworkNode? { splicedNodes[id] ?? graph.nodes[id] }
-        private func edges(from id: Int64) -> [RouteEdge] { splicedEdges[id] ?? graph.edges[id] ?? [] }
-
-        func coordinate(_ node: Int64) -> GeoCoordinate? { self.node(node)?.coordinate }
+        func coordinate(_ node: Int64) -> GeoCoordinate? { graph.node(node)?.coordinate }
 
         /// The cheapest legal route visiting one choice of every waypoint in order. Cost is metres for
         /// `.distance`; for `.time` every edge counts `fastest / its speed` times its metres, so the
@@ -1002,87 +1215,23 @@ extension RoadRouter {
                    reversalMeters: Double = 0, penalties: [EdgeKey: Double] = [:], maximumVisitedStates: Int,
                    isCancelled: () -> Bool = { Task.isCancelled }) throws -> Route? {
             guard choices.count >= 2, choices.allSatisfy({ !$0.isEmpty }) else { return nil }
-            // Each state seen gets a number: it is hashed once per edge relaxed, and its cost, the edge
-            // it was reached by and its bound to the goals live in arrays by that number.
-            var queue = NavigatorHeap()
-            var numbers: [RouteState: Int32] = [:]
-            var states: [RouteState] = [], costs: [Double] = [], estimates: [Double] = []
-            var predecessors: [Int32] = [], arrivals: [RouteEdge?] = []
-            let goals = choices.dropFirst().map { group -> [(GeoCoordinate, Double)] in
-                group.count <= 12 ? group.keys.sorted().compactMap { node in self.node(node).map { ($0.coordinate, snapWeight * (group[node] ?? 0)) } } : []
-            }
-            func bound(_ coordinate: GeoCoordinate, _ group: [(GeoCoordinate, Double)]) -> Double {
-                group.reduce(Double.infinity) { min($0, GeoMath.distance(coordinate, $1.0) * 0.999999999 + $1.1) }
-            }
-            var suffix = Array(repeating: 0.0, count: goals.count)
-            for i in goals.indices.dropLast().reversed() {
-                let from = goals[i], to = goals[i + 1]
-                suffix[i] = suffix[i + 1] + (from.isEmpty || to.isEmpty ? 0 : from.map { bound($0.0, to) }.min() ?? 0)
-            }
-            // What is left to the goals from a state, worked out once when the state is first seen.
-            func estimate(_ state: RouteState) -> Double {
-                guard state.progress < goals.count, let coordinate = node(state.node)?.coordinate else { return 0 }
-                let next = goals[state.progress]
-                return (next.isEmpty ? 0 : bound(coordinate, next)) + suffix[state.progress]
-            }
-            /// The number of a state, given one when it is first seen (at no cost yet).
-            func number(_ state: RouteState) -> Int32 {
-                if let known = numbers[state] { return known }
-                let made = Int32(states.count)
-                numbers[state] = made
-                states.append(state); costs.append(.infinity); estimates.append(estimate(state))
-                predecessors.append(-1); arrivals.append(nil)
-                return made
-            }
-            /// Keeps a cheaper way to a state, reached from `from` (by `edge`, or by matching a waypoint).
-            func reach(_ state: RouteState, cost: Double, from: Int32, by edge: RouteEdge?) {
-                let id = number(state)
-                guard cost < costs[Int(id)] else { return }
-                costs[Int(id)] = cost; predecessors[Int(id)] = from; arrivals[Int(id)] = edge
-                queue.push(NavigatorHeap.Entry(id: id, node: state.node, way: state.way, distance: cost, remainingEstimate: estimates[Int(id)]))
-            }
-            for node in choices[0].keys.sorted() {
-                let start = RouteState(node: node, previous: nil, way: nil, progress: 0)
-                let id = number(start)
-                let cost = (choices[0][node] ?? 0) * snapWeight
-                costs[Int(id)] = cost
-                queue.push(NavigatorHeap.Entry(id: id, node: node, way: nil, distance: cost, remainingEstimate: estimates[Int(id)]))
-            }
-            var visited = 0
-            while let current = queue.pop() {
-                guard current.distance == costs[Int(current.id)] else { continue }
-                visited += 1
-                if visited.isMultiple(of: 4096), isCancelled() { throw CancellationError() }
-                guard visited <= maximumVisitedStates else { throw RoadRouter.SearchLimitExceeded() }
-                let state = states[Int(current.id)]
-                if state.progress == choices.count - 1 {
-                    var edges: [RouteEdge] = [], chosen: [Int64] = [], offsets: [Int] = [], cursor = current.id
-                    while predecessors[Int(cursor)] >= 0 {
-                        if let edge = arrivals[Int(cursor)] { edges.append(edge) } else { chosen.append(states[Int(cursor)].node); offsets.append(edges.count) }
-                        cursor = predecessors[Int(cursor)]
-                    }
-                    let first = states[Int(cursor)]
-                    chosen.append(first.node)
-                    edges.reverse()
-                    let count = edges.count
-                    return Route(nodeIDs: [first.node] + edges.map(\.to), wayIDs: edges.map(\.wayID), edgeMeters: edges.map(\.distance),
-                        edgeSeconds: edges.map { $0.distance / (speedOverride ?? $0.maximumSpeed) }, chosen: chosen.reversed(),
-                        waypointVertices: [0] + offsets.reversed().map { count - $0 }, cost: current.distance)
-                }
-                if let snap = choices[state.progress + 1][state.node] {
-                    let matched = RouteState(node: state.node, previous: state.previous, way: state.way, progress: state.progress + 1)
-                    let cost = current.distance + snap * snapWeight
-                    reach(matched, cost: cost, from: current.id, by: nil)
-                }
-                for edge in edges(from: state.node) where graph.permits(edge, after: state) {
-                    let next = graph.arrival(on: edge, progress: state.progress, trackTurns: true, merge: graph.mode != .driving)
+            // The nodes an edge with a penalty leaves: at any other, no edge is looked up among them.
+            let penalized = Set(penalties.keys.map(\.from))
+            var last: (node: Int64, penalized: Bool)?
+            guard let found = try graph.search(through: choices, snapWeight: snapWeight, goalLimit: 12, maximumVisitedStates: maximumVisitedStates,
+                enforceTurns: true, isCancelled: isCancelled, step: { edge, previous in
                     var step = objective == .time ? edge.distance * fastest / (speedOverride ?? edge.maximumSpeed) : edge.distance
-                    if !penalties.isEmpty, let factor = penalties[EdgeKey(wayID: edge.wayID, from: edge.from, to: edge.to)] { step *= factor }
-                    if reversalMeters > 0, edge.to == state.previous { step += reversalMeters }
-                    reach(next, cost: current.distance + step, from: current.id, by: edge)
-                }
-            }
-            return nil
+                    if !penalties.isEmpty {
+                        if last?.node != edge.from { last = (edge.from, penalized.contains(edge.from)) }
+                        if last!.penalized, let factor = penalties[edge.key] { step *= factor }
+                    }
+                    if reversalMeters > 0, edge.to == previous { step += reversalMeters }
+                    return step
+                }) else { return nil }
+            let edges = found.edges
+            return Route(nodeIDs: [found.chosen[0]] + edges.map(\.to), wayIDs: edges.map(\.wayID), edgeMeters: edges.map(\.distance),
+                edgeSeconds: edges.map { $0.distance / (speedOverride ?? $0.maximumSpeed) }, chosen: found.chosen,
+                waypointVertices: found.indices, cost: found.cost)
         }
     }
 }
@@ -1098,28 +1247,28 @@ extension RoadRouter.Navigator {
     func reach(from starts: [Int64: Double], within meters: Double, maximumNodes: Int = 50_000) -> [Int64: (meters: Double, previous: Int64?)] {
         var settled: [Int64: (meters: Double, previous: Int64?)] = [:]
         var best: [Int64: (meters: Double, previous: Int64?)] = [:]
-        var queue = NavigatorHeap()
+        var queue = SearchHeap()
         for (node, distance) in starts.sorted(by: { $0.key < $1.key }) where distance <= meters {
             if best[node].map({ distance < $0.meters }) ?? true {
                 best[node] = (distance, nil)
-                queue.push(.init(id: 0, node: node, way: nil, distance: distance, remainingEstimate: 0))
+                queue.push(.init(total: distance, distance: distance, node: node, way: 0, id: 0))
             }
         }
         while let current = queue.pop(), settled.count < maximumNodes {
             let node = current.node
             guard settled[node] == nil, let known = best[node], known.meters == current.distance else { continue }
             settled[node] = known
-            for edge in edges(from: node) {
+            for edge in graph.edgeList(from: node) {
                 let distance = known.meters + edge.distance
                 guard distance <= meters, settled[edge.to] == nil else { continue }
                 if let held = best[edge.to], held.meters <= distance { continue }
                 best[edge.to] = (distance, node)
-                queue.push(.init(id: 0, node: edge.to, way: nil, distance: distance, remainingEstimate: 0))
+                queue.push(.init(total: distance, distance: distance, node: edge.to, way: 0, id: 0))
             }
         }
         return settled
     }
 
     /// The ways of the edges leaving a node.
-    func wayIDs(leaving node: Int64) -> [Int64] { edges(from: node).map(\.wayID) }
+    func wayIDs(leaving node: Int64) -> [Int64] { graph.edgeList(from: node).map(\.wayID) }
 }

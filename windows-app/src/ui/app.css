@@ -1,0 +1,811 @@
+/* The Mac app's look (ArchiveFont, ArchiveTheme, teal tint) on Windows. Pretendard is the font the Mac
+   app bundles; it is read from the same files. */
+@font-face {font-display:swap; font-family: "Pretendard"; font-weight: 400; src: url("../../../Sources/Journey/Resources/Fonts/Pretendard-Regular.otf") format("opentype"); }
+@font-face {font-display:swap; font-family: "Pretendard"; font-weight: 500; src: url("../../../Sources/Journey/Resources/Fonts/Pretendard-Medium.otf") format("opentype"); }
+@font-face {font-display:swap; font-family: "Pretendard"; font-weight: 600; src: url("../../../Sources/Journey/Resources/Fonts/Pretendard-SemiBold.otf") format("opentype"); }
+@font-face {font-display:swap; font-family: "Pretendard"; font-weight: 700; src: url("../../../Sources/Journey/Resources/Fonts/Pretendard-Bold.otf") format("opentype"); }
+
+:root {
+  --font: "Pretendard", "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", sans-serif;
+  --body: 13px; --callout: 12px; --caption: 11px; --footnote: 10px; --title: 28px; --title2: 22px; --title3: 15px;
+  --tint: #14a5a0;
+  --tint-soft: rgba(20, 165, 160, 0.12);
+  --accent: #007aff;
+}
+.app.light {
+  /* Measured on the Mac app (active window, default accent) */
+  --bg: #ececec; --sidebar: #e2e2e2; --toolbar: #f2f2f2; --toolbar-border: #e6e6e6; --text: #242424; --supporting: rgba(36, 36, 36, 0.72);
+  --separator: #c9c9c9; --control: #ffffff; --control-border: #d5d5d5; --hover: rgba(0, 0, 0, 0.05);
+  --field: #ffffff; --field-border: #d9d9d9; --seg-on: #e6e6e6; --status-bg: #ffffff; --status-text: #636363;
+  --selected: #cacbca; --overlay: rgba(255, 255, 255, 0.9);
+  --tint: #60c0ce; --tint-soft: rgba(96, 192, 206, 0.18);
+}
+.app.dark {
+  --accent: #0a84ff;
+  --bg: #2e2e2e; --sidebar: #464646; --toolbar: #3b3b3b; --toolbar-border: #454545; --text: #e0e0e0; --supporting: rgba(224, 224, 224, 0.72);
+  --separator: #505050; --control: #626262; --control-border: rgba(255, 255, 255, 0.16); --hover: rgba(255, 255, 255, 0.06);
+  --field: #393939; --field-border: #494949; --seg-on: #454545; --status-bg: #252525; --status-text: #aaaaaa;
+  --selected: #606060; --overlay: rgba(46, 46, 46, 0.9);
+  --tint: #67cfde; --tint-soft: rgba(103, 207, 222, 0.2);
+}
+
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; overflow: hidden; }
+body { font-family: var(--font); font-size: var(--body); -webkit-font-smoothing: antialiased; user-select: none; }
+.app { height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
+h1 { font-size: var(--title); font-weight: 700; margin: 0; }
+h2 { font-size: var(--title3); font-weight: 600; margin: 0; }
+p { margin: 0; }
+.supporting { color: var(--supporting); }
+.title3 { font-size: var(--title3); font-weight: 500; }
+.callout { font-size: var(--callout); }
+.pre { white-space: pre-wrap; max-width: 640px; font-size: var(--callout); user-select: text; }
+
+button {
+  font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-border);
+  border-radius: 6px; padding: 4px 12px; cursor: default;
+}
+button:hover { background: var(--hover); }
+button.prominent { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.prominent:hover { filter: brightness(1.06); }
+button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--tint); outline-offset: 1px; }
+
+/* Welcome */
+.welcome { flex: 1; display: flex; align-items: center; justify-content: center; }
+.welcome-body { max-width: 586px; padding: 48px; display: flex; flex-direction: column; gap: 24px; }
+.welcome-icon { color: var(--supporting); }
+.welcome-titles { display: flex; flex-direction: column; gap: 12px; }
+.welcome-buttons { display: flex; gap: 12px; }
+
+/* Empty, opening and failure states (ContentUnavailableView) */
+.unavailable { flex: 1; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 24px; }
+.spinner { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--separator); border-top-color: var(--supporting); animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Library */
+.workspace { flex: 1; min-height: 0; display: flex; }
+.sidebar { width: 220px; min-width: 190px; max-width: 270px; background: var(--sidebar); border-right: 1px solid var(--separator); padding: 10px 8px; overflow-y: auto; }
+.sidebar-header { display: flex; align-items: center; gap: 5px; width: 100%; border: 0; background: none; padding: 4px 6px; font-size: var(--caption); font-weight: 600; color: var(--supporting); }
+.sidebar-header:hover { background: none; }
+.chevron { display: inline-block; width: 12px; font-weight: 700; transition: transform 0.15s ease; }
+.chevron.open { transform: rotate(90deg); }
+.sidebar-list { list-style: none; margin: 2px 0 0; padding: 0; outline: none; }
+.sidebar-list li { display: flex; gap: 8px; align-items: center; padding: 5px 8px; border-radius: 6px; }
+.sidebar-list li:hover { background: var(--hover); }
+.sidebar-list li.selected { background: var(--selected); }
+.sidebar-icon { flex: none; color: var(--tint); }
+.sidebar-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sidebar-title, .sidebar-subtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sidebar-subtitle { font-size: var(--caption); color: var(--supporting); font-variant-numeric: tabular-nums; }
+.detail { flex: 1; min-width: 0; display: flex; position: relative; }
+.trip .split { min-height: 0; }
+
+/* Map | (days, story) */
+.split { flex: 1; display: grid; grid-template-columns: minmax(var(--min-first), var(--split)) 1px minmax(var(--min-second), 1fr); min-width: 0; }
+.split-first, .split-second { min-width: 0; min-height: 0; position: relative; }
+.split-divider { background: var(--separator); cursor: col-resize; position: relative; }
+/* Two panes one above the other (the whole-trip map over the day's map). */
+.split.vertical { grid-template-columns: none; grid-template-rows: minmax(var(--min-first), var(--split)) 1px minmax(var(--min-second), 1fr); }
+.split.vertical > .split-divider { cursor: row-resize; }
+.split.vertical > .split-divider::after { inset: -4px 0; }
+.split-divider::after { content: ""; position: absolute; inset: 0 -4px; }
+.map, .map-canvas, .map-canvas.maplibregl-map { position: absolute; inset: 0; } /* the map library's own sheet (read with the map code, after this one) sets .maplibregl-map to relative */
+.map-legend {
+  position: absolute; left: 8px; bottom: 6px; display: flex; gap: 12px; align-items: center;
+  padding: 3px 10px; border-radius: 999px; background: var(--overlay); font-size: var(--caption); box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+}
+.map-legend span { display: inline-flex; gap: 5px; align-items: center; }
+.map-legend .faint { color: var(--supporting); }
+.map .maplibregl-ctrl-bottom-left { margin-bottom: 34px; }
+
+.story-pane { position: absolute; inset: 0; display: flex; }
+.day-column { width: 96px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--separator); }
+.day-writing { flex: none; padding: 4px 0; text-align: center; font-size: var(--caption); color: var(--supporting); font-variant-numeric: tabular-nums; }
+/* The column's ends fade, so a column that scrolls on says so. */
+.day-navigator { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px; display: flex; flex-direction: column; gap: 4px; outline: none; scrollbar-width: none;
+  mask-image: linear-gradient(transparent, #000 14px, #000 calc(100% - 14px), transparent); }
+.day-journal { display: inline-block; width: 5px; height: 5px; margin-left: 3px; border-radius: 50%; background: var(--tint); vertical-align: middle; }
+.day { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 0 6px 6px; border: 2px solid transparent; background: none; border-radius: 6px; }
+.day:hover { background: var(--hover); }
+.day.selected { background: var(--tint-soft); border-color: var(--tint); }
+.day-navigator:focus-visible .day.selected { border-width: 3px; }
+.day-navigator:focus-visible { outline: none; }
+.day-bar { position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; }
+.day-number { font-weight: 600; }
+.day-date, .day-count { font-size: var(--caption); color: var(--supporting); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day-empty { border: 0; background: none; color: var(--supporting); font-size: var(--caption); padding: 4px 0; }
+.story { flex: 1; min-width: 0; overflow-y: auto; }
+.story-empty { padding: 24px; text-align: center; }
+
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 4px; padding: 8px; outline: none; }
+.photo-tile { position: relative; aspect-ratio: 1; padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: var(--hover); }
+.photo-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-tile.selected { outline: 3px solid var(--tint); outline-offset: -3px; }
+.photo-time, .photo-estimated { position: absolute; bottom: 4px; padding: 1px 5px; border-radius: 4px; font-size: var(--footnote); background: rgba(0,0,0,0.55); color: #fff; font-variant-numeric: tabular-nums; }
+.photo-time { left: 4px; }
+.photo-estimated { right: 4px; }
+.photo-missing { position: absolute; inset: 0; background: repeating-linear-gradient(45deg, transparent 0 6px, var(--hover) 6px 12px); }
+
+.preview { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,0.86); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.preview-stage { flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.preview img { max-width: none; max-height: none; transform-origin: center; user-select: none; touch-action: none; }
+.preview-bar { width: min(94vw, 900px); display: flex; align-items: center; gap: 6px; padding-top: 14px; }
+.preview-bar .spacer { flex: 1; }
+.preview-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.preview-readout { min-width: 52px; }
+.preview-caption, .preview-missing { color: #eee; font-size: var(--callout); }
+
+.alert { position: fixed; top: 20%; left: 50%; transform: translateX(-50%); z-index: 20; width: 360px; padding: 20px; border-radius: 10px; background: var(--bg); border: 1px solid var(--separator); box-shadow: 0 10px 40px rgba(0,0,0,0.3); display: flex; flex-direction: column; gap: 16px; }
+.alert-buttons { display: flex; gap: 8px; justify-content: flex-end; }
+
+
+/* Trip toolbar: title and subtitle, then the controls (TripWorkspaceView.tripToolbar) */
+.trip { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.toolbar { background: var(--toolbar); flex: none; height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--separator); }
+.toolbar-titles { flex: 1 1 260px; min-width: 140px; }
+.toolbar > button, .toolbar > .split-button, .toolbar > .segmented { flex: none; white-space: nowrap; }
+.toolbar-title { font-size: var(--body); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toolbar-subtitle { font-size: var(--caption); color: var(--supporting); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.segmented { display: inline-flex; border: 1px solid var(--control-border); border-radius: 7px; padding: 1px; background: var(--hover); }
+.segmented button { border: 0; border-radius: 5px; background: none; padding: 3px 10px; font-size: var(--callout); }
+.segmented button.on { background: #e5e5e5; box-shadow: none; }
+.maps-both { position: absolute; inset: 0; display: flex; }
+.maps-both > .split { flex: 1; }
+.maps-both .maps-pane { position: absolute; inset: 0; min-height: 0; }
+.maps-pane { position: relative; min-height: 130px; background: var(--bg); }
+/* 옮기기 상태 (RecallMapPlacingPanel) */
+.map-placing-panel { position: absolute; left: 8px; right: 8px; bottom: 44px; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  font-size: var(--caption); border-radius: 6px; background: color-mix(in srgb, var(--bg) 92%, transparent); box-shadow: 0 2px 10px rgba(0,0,0,0.18); }
+.map-placing-panel .spacer { flex: 1; }
+.map-placing-pin { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; cursor: grab; color: #fff; background: var(--tint);
+  border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); animation: placing-wobble 0.9s ease-in-out infinite; }
+@keyframes placing-wobble { 0%, 100% { rotate: -4deg; } 50% { rotate: 4deg; } }
+@media (prefers-reduced-motion: reduce) { .map-placing-pin { animation: none; } }
+/* 경로 그리기 */
+.drawing-point { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2.5px solid #0a84ff; cursor: grab; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+.drawing-point.selected { background: #0a84ff; border-color: #fff; }
+.drawing-end { font-size: var(--caption); padding: 2px 6px; border-radius: 999px; background: #0a84ff; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+.spinner.small { width: 12px; height: 12px; }
+.map-top-left { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 3; pointer-events: none; display: flex; gap: 6px; align-items: center; }
+.map-top-left > * { pointer-events: auto; }
+.map-top-left .map-label { flex: none; white-space: nowrap; }
+.map-top-left .map-search { flex: 0 1 240px; min-width: 60px; }
+.map-display-button { flex: none; white-space: nowrap; display: inline-flex; gap: 5px; align-items: center; padding: 2px 9px; border: 0; border-radius: 999px; background: var(--overlay); font-size: var(--caption); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
+.map-display-button:hover { background: var(--control); }
+.menu-heading { padding: 4px 12px 2px; font-size: var(--caption); color: var(--supporting); }
+.menu-check { display: inline-block; width: 16px; }
+/* RecallMapPhotoDot: a camera in the day's colour on a small disc; dashed when estimated. */
+.map-photo-icon { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 50%; color: var(--day); background: var(--bg); border: 0.5px solid var(--day); cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.18); }
+.map-photo-icon.estimated { border: 1.2px dashed var(--day); }
+.map-photo-icon.selected { border: 2px solid var(--day); }
+/* RecallMapPhotoPin: the first photo, the place, "3일차 · 사진 4장" and the time, in a card ringed in the day's colour. */
+.map-photo-pin { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 5px; border-radius: 6px; background: var(--bg); color: var(--text); border: 1.5px solid var(--day); cursor: pointer; font-size: var(--caption); max-width: 120px; box-shadow: 0 1px 3px rgba(0,0,0,0.18); }
+.map-photo-pin.estimated { border-style: dashed; }
+.map-photo-pin.selected { border-width: 3px; padding: 3.5px; }
+.map-photo-pin-image { display: grid; place-items: center; width: 66px; height: 44px; }
+.map-photo-pin-image img { max-width: 66px; max-height: 44px; object-fit: contain; }
+.map-photo-pin-image .photo-missing { width: 66px; height: 44px; }
+.map-photo-pin-place { max-width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.map-photo-pin-time { font-size: 11px; color: var(--supporting); font-variant-numeric: tabular-nums; }
+.map-label { padding: 2px 8px; border-radius: 999px; background: var(--overlay); font-size: var(--caption); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
+
+/* Itinerary (RecallDayTimelineView) */
+.caption { font-size: var(--caption); }
+.headline { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tabular { font-variant-numeric: tabular-nums; }
+.itinerary { padding: 0 16px 24px; }
+.day-header { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: 10px; padding: 12px 0 10px; background: var(--bg); border-bottom: 1px solid var(--separator); margin-bottom: 16px; white-space: nowrap; overflow: hidden; }
+.day-header-number { font-size: 22px; font-weight: 600; }
+.day-header-number { flex: none; }
+.day-header-date { font-size: var(--callout); color: var(--supporting); flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.day-header .day-options { flex: none; }
+.day-header-summary { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.day-header-summary { font-size: var(--caption); color: var(--supporting); font-variant-numeric: tabular-nums; }
+.itinerary-warning { margin-bottom: 12px; font-size: var(--caption); }
+.itinerary-entry { margin-bottom: 24px; }
+.place-heading { font-size: var(--title3); font-weight: 600; margin: 4px 0 10px 76px; }
+.place-heading[role="button"] { cursor: pointer; }
+.itinerary-row { display: flex; align-items: flex-start; gap: 12px; }
+.itinerary-time { width: 42px; flex: none; padding-top: 2px; font-size: var(--callout); color: var(--supporting); font-variant-numeric: tabular-nums; }
+.itinerary-symbol { flex: none; }
+.itinerary-content { flex: 1; min-width: 0; }
+.photo-group { display: flex; flex-direction: column; gap: 12px; }
+.photo-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.photo-group-head > div { flex: 1 1 auto; min-width: max-content; display: flex; flex-direction: column; gap: 4px; }
+.photo-group-head .caption { white-space: nowrap; }
+.link-button { border: 0; background: none; padding: 0; color: var(--tint); }
+.link-button:hover { background: none; text-decoration: underline; }
+.large-photo { position: relative; height: 300px; max-width: 640px; width: 100%; padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: var(--hover); align-self: center; }
+.large-photo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.large-photo.selected { outline: 3px solid var(--tint); outline-offset: -3px; }
+.photo-line { min-height: 14px; }
+.photo-strip { display: flex; gap: 8px; overflow-x: auto; padding: 3px; }
+.photo-group-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.strip-cell { position: relative; flex: none; width: 76px; height: 76px; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--hover); }
+.photo-group-grid .strip-cell { width: 100%; height: auto; aspect-ratio: 1; }
+.strip-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.strip-cell.current { outline: 2px solid var(--tint); outline-offset: -2px; }
+.zone-change { display: flex; flex-direction: column; gap: 5px; }
+
+/* Menu bar (JourneyApp commands), drawn by the page so Windows and Linux look the same */
+.menubar { flex: none; display: flex; gap: 2px; height: 28px; align-items: center; padding: 0 6px; background: var(--sidebar); border-bottom: 1px solid var(--separator); }
+.menubar-item { position: relative; }
+.menubar-item > button { border: 0; background: none; padding: 3px 9px; border-radius: 4px; font-size: var(--body); }
+.menubar-item > button:hover, .menubar-item > button.on { background: var(--hover); }
+.menubar-menu { position: absolute; top: calc(100% + 2px); left: 0; }
+
+/* Right-click and menu bar menus */
+.context-menu { position: fixed; z-index: 50; min-width: 200px; padding: 4px; background: var(--control); border: 1px solid var(--control-border); border-radius: 7px; box-shadow: 0 6px 22px rgba(0,0,0,0.18); display: flex; flex-direction: column; }
+.menubar-menu.context-menu { position: absolute; }
+.menu-submenu-holder { position: relative; }
+.menu-submenu-holder > button { display: flex; justify-content: space-between; gap: 24px; width: 100%; text-align: left; border: 0; background: none; padding: 4px 10px; border-radius: 4px; }
+.menu-submenu-holder > button[aria-expanded="true"]:not(:disabled) { background: var(--hover); }
+.menu-submenu { position: absolute; top: -5px; left: calc(100% - 2px); }
+.context-menu button { display: flex; justify-content: space-between; gap: 24px; width: 100%; text-align: left; border: 0; background: none; padding: 4px 10px; border-radius: 4px; }
+/* Mac menus (measured): the chosen item is the system accent with white text, not the app's teal. */
+.context-menu button:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.app.dark .context-menu { background: #2f2f2f; }
+.context-menu button:disabled { color: var(--supporting); opacity: 0.55; cursor: default; }
+.context-menu button.destructive { color: #d70015; }
+.context-menu button.destructive:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.context-menu .shortcut { color: inherit; opacity: 0.55; font-variant-numeric: tabular-nums; }
+.menu-divider { height: 1px; margin: 4px 8px; background: var(--separator); }
+
+/* Sheets and confirmations */
+.dialog-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,0.28); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; }
+.dialog { box-sizing: border-box; max-width: calc(100vw - 40px); max-height: 84vh; overflow: auto; background: var(--bg); border: 1px solid var(--separator); border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,0.3); padding: 24px; display: flex; flex-direction: column; gap: 12px; }
+.dialog-title { font-size: var(--title3); }
+.dialog-message { line-height: 1.5; white-space: pre-line; }
+.dialog-buttons { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px; }
+.dialog-status { margin-right: auto; }
+button.destructive { background: #d70015; border-color: #d70015; color: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+.error-text { color: #d70015; }
+
+/* Trip editor (TripEditorView) */
+.trip-editor { display: flex; flex-direction: column; gap: 10px; }
+.form-row { display: grid; grid-template-columns: 210px 1fr auto; align-items: center; gap: 10px; }
+.form-row > span:first-child { color: var(--supporting); text-align: right; }
+.form-row input[type="text"], .form-row input:not([type]), .form-row input[type="date"] { font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-border); border-radius: 6px; padding: 4px 8px; max-width: 260px; }
+.form-row input:not([type]) { max-width: none; }
+.form-note { margin-left: 220px; }
+.form-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.editor-photos-head { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.headline { font-weight: 600; }
+.editor-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; max-height: 320px; overflow-y: auto; padding: 2px; }
+
+/* Sidebar extras */
+.badge { margin-left: auto; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); font-size: var(--caption); color: var(--supporting); font-variant-numeric: tabular-nums; }
+.sidebar-action { display: flex; gap: 8px; align-items: center; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; font: inherit; text-align: left; color: var(--supporting); cursor: default; }
+.sidebar-action:hover { background: var(--hover); }
+.plus { width: 16px; text-align: center; color: var(--tint); }
+.sidebar-header { margin-top: 10px; }
+
+/* Photo browser (PhotoBrowserView) */
+.browser { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.browser-header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 24px; border-bottom: 1px solid var(--separator); }
+.browser-titles { flex: 1 1 12em; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.browser-title { font-size: var(--title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tabular { font-variant-numeric: tabular-nums; }
+.search { width: 220px; font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-border); border-radius: 6px; padding: 5px 9px; }
+.search:focus { outline: 2px solid var(--tint); outline-offset: 0; }
+.browser-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 24px; }
+.browser-scroll:focus { outline: none; }
+.browser-day { margin-top: 28px; }
+.browser-day:first-child { margin-top: 0; }
+.browser-day-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 0 12px; }
+.browser-day-title { font-size: var(--title2); font-weight: 600; }
+.library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 16px 12px; align-items: start; }
+.library-tile { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 0; border: 0; background: none; text-align: left; border-radius: 6px; min-width: 0; }
+.library-tile:hover { background: none; }
+.library-tile-image { position: relative; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: rgba(128,128,128,0.12); box-shadow: inset 0 0 0 3px transparent; overflow: hidden; margin-bottom: 4px; }
+.library-tile.selected .library-tile-image { box-shadow: inset 0 0 0 3px var(--tint); }
+.library-tile-image img { max-width: calc(100% - 8px); max-height: calc(100% - 8px); object-fit: contain; }
+.library-tile-name { font-size: var(--caption); color: var(--supporting); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.library-tile.selected .library-tile-name { color: var(--text); }
+.library-tile-fact { font-size: var(--caption); color: var(--supporting); }
+.tile-mark { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--text); background: var(--bg); color: #fff; font-size: 11px; line-height: 15px; text-align: center; }
+.tile-mark.on { background: var(--tint); border-color: var(--tint); }
+.form-row > button { justify-self: start; }
+.form-row input:not([type]) { max-width: 360px; }
+
+/* Move rows (RecallHopRow) */
+.hop-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 10px 54px; font-size: var(--callout); min-width: 0; }
+.hop-mode { width: 52px; flex: none; display: flex; align-items: center; gap: 4px; color: var(--supporting); }
+.hop-caption { display: flex; flex-wrap: wrap; min-width: 0; white-space: pre; }
+.hop-caption[role="button"] { cursor: default; border-radius: 4px; }
+.hop-mode-button { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; border-radius: 4px; }
+.hop-chevron { color: var(--supporting); }
+.hop-other-field { font: inherit; min-width: 0; flex: 1; padding: 1px 4px; }
+/* RecallLitMark: the row the map sent the owner to, lit for a moment. */
+.hop-row, .itinerary-entry { border-radius: 8px; transition: background-color 0.6s ease-out; }
+.hop-row.lit, .itinerary-entry.lit { background: color-mix(in srgb, var(--tint) 18%, transparent); transition: none; }
+.hop-fixed { flex: none; }
+.hop-route { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* Status line (ArchiveStatusView) */
+.statusbar { flex: none; display: flex; align-items: center; gap: 12px; height: 29px; padding: 0 16px; font-size: var(--caption); color: var(--supporting); border-top: 1px solid var(--separator); white-space: nowrap; }
+.status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-spacer { flex: 1; }
+.status-progress { width: 90px; height: 4px; flex: none; appearance: none; border: 0; border-radius: 2px; background: var(--separator); overflow: hidden; }
+.status-progress::-webkit-progress-bar { background: var(--separator); border-radius: 2px; }
+.status-progress::-webkit-progress-value { background: var(--tint); border-radius: 2px; }
+.status-progress.indeterminate { background: linear-gradient(90deg, var(--separator) 0 30%, var(--tint) 30% 55%, var(--separator) 55%) 0 0 / 200% 100%; animation: slide 1.1s linear infinite; }
+@keyframes slide { to { background-position: -200% 0; } }
+.status-warning { color: #ff9500; }
+button.link { border: 0; background: none; padding: 0; color: var(--tint); font-size: inherit; }
+button.link:hover { background: none; text-decoration: underline; }
+
+/* Import report (ImportReportView) */
+.report { display: flex; flex-direction: column; gap: 10px; line-height: 1.45; }
+.selectable { user-select: text; }
+.report-examples { display: flex; gap: 10px; }
+.report-example { width: 94px; display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; text-align: left; }
+.report-example:hover { background: none; }
+.report-thumb { position: relative; height: 78px; border-radius: 6px; overflow: hidden; background: rgba(128,128,128,0.12); display: flex; align-items: center; justify-content: center; }
+.report-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.report-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--supporting); }
+.disclosure { border: 0; background: none; padding: 2px 0; display: flex; align-items: center; gap: 4px; }
+.disclosure:hover { background: none; }
+.report-issues { height: 120px; overflow: auto; margin: 6px 0 0; padding: 8px; font: inherit; font-size: var(--callout); white-space: pre-wrap; background: var(--hover); border-radius: 6px; }
+.dialog-status-button { margin-right: auto; }
+
+/* Folder header controls (PhotoSourceControls) */
+.source-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: var(--callout); color: var(--supporting); }
+.editor-scroll { display: flex; flex-direction: column; gap: 10px; max-height: 340px; min-height: 200px; overflow-y: auto; padding: 2px; }
+.editor-scroll .editor-photos { max-height: none; overflow: visible; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 16px 12px; }
+.evidence-list { display: flex; flex-direction: column; gap: 10px; padding: 6px 0 0 16px; }
+.editor-divider { height: 1px; background: var(--separator); margin: 6px 0; }
+.app.dark .dialog-backdrop { background: rgba(0,0,0,0.5); }
+.app.light .dialog-backdrop { background: rgba(0,0,0,0.32); }
+
+/* Photo inspector (PhotoInspectorView) */
+.inspector { width: var(--inspector-w, 290px); flex: none; overflow-y: auto; border-left: 1px solid var(--separator); padding: 20px; display: flex; flex-direction: column; gap: 20px; background: var(--bg); }
+.inspector-empty { align-items: center; justify-content: center; text-align: center; gap: 8px; color: var(--supporting); }
+.inspector-empty h2 { color: var(--text); }
+.inspector-image { max-height: 220px; max-width: 100%; object-fit: contain; align-self: center; border-radius: 4px; }
+.inspector-summary, .inspector-notice, .inspector-info { display: flex; flex-direction: column; gap: 6px; }
+.inspector-details { display: flex; flex-direction: column; gap: 16px; margin-top: -12px; }
+.inspector-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+button.link.left { text-align: left; white-space: normal; word-break: break-all; }
+.caption { font-size: var(--caption); }
+
+/* Settings (JourneySettingsView, grouped form) */
+.settings { display: flex; flex-direction: column; gap: 18px; max-height: 62vh; overflow-y: auto; }
+.settings-section { display: flex; flex-direction: column; gap: 6px; }
+.settings-header { font-size: var(--callout); font-weight: 600; color: var(--supporting); margin: 0 4px; }
+.settings-group { background: var(--hover); border: 1px solid var(--separator); border-radius: 8px; display: flex; flex-direction: column; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; min-height: 22px; }
+.settings-row + .settings-row { border-top: 1px solid var(--separator); }
+.settings-row select, .settings-row input:not([type="checkbox"]) { font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-border); border-radius: 6px; padding: 3px 6px; max-width: 300px; }
+.settings-row input:not([type="checkbox"]) { flex: 1; }
+.settings-value { display: flex; align-items: center; gap: 10px; }
+.settings-files { flex-direction: column; align-items: flex-start; }
+.settings-footer { font-size: var(--caption); color: var(--supporting); margin: 0 4px; line-height: 1.45; }
+button.destructive-text { color: #d70015; }
+.switch { accent-color: var(--tint); width: 16px; height: 16px; }
+.app.dark button.destructive-text, .app.dark .context-menu button.destructive { color: #ff453a; }
+.app.dark .error-text { color: #ff453a; }
+.inspector-under { margin-top: -10px; }
+.inspector-history { display: flex; flex-direction: column; gap: 2px; }
+
+/* Journal memos in the itinerary (JournalNotebookBlock) */
+.journal-note { position: relative; margin: 4px 0 18px 54px; padding-right: 26px; }
+.journal-field { width: 100%; resize: none; font: inherit; font-size: var(--body); line-height: 1.6; color: inherit; background: var(--control); border: 1px solid var(--control-border); border-radius: 5px; padding: 6px 8px; overflow: hidden; user-select: text; }
+.journal-field:focus { outline: none; border-color: var(--tint); }
+.journal-text { cursor: text; border-radius: 5px; padding: 2px 0; }
+.journal-tools { position: absolute; top: 0; right: 0; border: 0; background: none; padding: 2px 6px; color: var(--supporting); opacity: 0; }
+.journal-grip { position: absolute; top: 0; right: 28px; padding: 2px 4px; color: var(--supporting); opacity: 0; cursor: grab; user-select: none; }
+.journal-note:hover .journal-grip { opacity: 1; }
+.journal-note.drop-over { outline: 2px solid var(--tint); outline-offset: 2px; border-radius: 6px; }
+.tray.drop-over { outline: 2px solid var(--tint); outline-offset: 2px; }
+.journal-note:hover .journal-tools, .journal-tools:focus-visible { opacity: 1; }
+.markdown { display: flex; flex-direction: column; gap: 8px; line-height: 1.6; }
+.markdown p { white-space: pre-wrap; }
+.markdown .md-h1 { font-size: 22px; } .markdown .md-h2 { font-size: var(--title3); } .markdown .md-h3 { font-size: var(--body); }
+.markdown h2, .markdown h3, .markdown h4 { margin: 4px 0 0; font-weight: 600; }
+.md-li { display: flex; gap: 6px; } .md-marker { color: var(--supporting); font-variant-numeric: tabular-nums; }
+.markdown blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--separator); color: var(--supporting); white-space: pre-wrap; }
+.md-code { margin: 0; padding: 8px; border-radius: 5px; background: var(--hover); font-size: var(--callout); white-space: pre-wrap; }
+.markdown code { font-size: 0.95em; background: var(--hover); border-radius: 3px; padding: 0 3px; }
+.markdown a { color: var(--tint); }
+.markdown hr { border: 0; border-top: 1px solid var(--separator); width: 100%; }
+.journal-heading { margin: 0 0 10px; }
+.journal-narrative { margin: 0 0 12px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Book (BookExportSheet) */
+.book-sheet { width: min(960px, calc(100vw - 40px)); height: min(700px, calc(100vh - 60px)); max-height: none; padding: 0; gap: 0; overflow: hidden; }
+.book-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--separator); }
+.book-head-title { display: flex; align-items: baseline; gap: 12px; }
+.book-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 360px 1fr; }
+.book-controls { overflow-y: auto; padding: 20px; border-right: 1px solid var(--separator); }
+.book-controls fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 16px; }
+.book-block { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.text-field { width: 100%; font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-border); border-radius: 6px; padding: 5px 8px; }
+.check { display: flex; align-items: flex-start; gap: 6px; }
+.check input { accent-color: var(--tint); margin-top: 2px; }
+.book-days-head { display: flex; justify-content: space-between; align-items: baseline; }
+.book-quick { display: flex; gap: 8px; }
+.book-days { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.book-days li { flex-wrap: wrap; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.book-day-title { font-weight: 500; }
+.book-day-move { display: flex; gap: 2px; }
+.book-day-move button { padding: 0 6px; }
+.book-preview { min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.book-pdf { flex: 1; width: 100%; border: 1px solid var(--separator); border-radius: 6px; background: var(--hover); }
+.book-issues { font-size: var(--caption); }
+.book-issue-list { max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-top: 6px; }
+.book-issue { display: flex; flex-direction: column; gap: 4px; }
+.book-issue-head { display: flex; justify-content: space-between; gap: 12px; }
+.book-foot { padding: 14px 20px; border-top: 1px solid var(--separator); display: flex; flex-direction: column; gap: 10px; }
+.book-foot-row { display: flex; align-items: center; gap: 14px; }
+/* Long original paths wrap inside the inspector instead of scrolling it sideways. */
+.inspector { overflow-x: hidden; }
+.inspector .caption, .inspector .supporting, .inspector-info { overflow-wrap: anywhere; }
+.photo-group-head .headline { white-space: nowrap; }
+/* A picker's choices: the check mark, then the title, from the left. */
+.context-menu button[role="menuitemradio"] { justify-content: flex-start; gap: 0; }
+/* Photo cards and icons are solid; the chosen one and the one under the pointer come to the front. */
+.map-photo-pin, .map-photo-icon { opacity: 1 !important; }
+.map-photo-pin.selected, .map-photo-icon.selected { z-index: 2; }
+.map-photo-pin:hover, .map-photo-icon:hover { z-index: 3; }
+/* The map's own buttons stay above the photo cards. */
+.map .maplibregl-ctrl-top-right, .map .maplibregl-ctrl-bottom-left, .map .maplibregl-ctrl-bottom-right { z-index: 4; }
+/* 지도에서 장소 찾기 (RecallMapSearchField / Results / Marker) */
+.map-search { position: relative; }
+.map-search-field { width: 100%; max-width: 240px; box-sizing: border-box; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--overlay); font-size: var(--caption); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
+.map-search-results { position: absolute; top: calc(100% + 6px); left: 0; width: 340px; padding: 4px; background: var(--control); border: 1px solid var(--control-border); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,0.18); font-size: var(--callout); z-index: 6; }
+.map-search-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 5px; }
+.map-search-row.highlighted { background: var(--tint); color: #fff; }
+.map-search-choose { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; color: inherit; text-align: left; padding: 0; }
+.map-search-symbol { width: 18px; text-align: center; color: var(--supporting); }
+.map-search-row.highlighted .map-search-symbol, .map-search-row.highlighted .map-search-detail { color: rgba(255,255,255,0.85); }
+.map-search-words { display: flex; flex-direction: column; min-width: 0; }
+.map-search-title, .map-search-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.map-search-detail { color: var(--supporting); }
+.map-search-photos { border: 0; background: none; color: var(--tint); padding: 2px 4px; }
+.map-search-row.highlighted .map-search-photos { color: #fff; }
+.map-search-empty, .map-search-note { padding: 6px 8px; }
+.map-search-marker { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.map-search-card { display: flex; align-items: center; gap: 8px; padding: 5px 8px; background: var(--bg); color: var(--text); border: 1.5px solid var(--tint); border-radius: 8px; white-space: nowrap; }
+.map-search-card .icon-button { border: 0; background: none; color: var(--supporting); padding: 2px; }
+.map-search-pin { width: 14px; height: 14px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--tint); box-shadow: 0 1px 2px rgba(0,0,0,0.3); margin-bottom: 4px; }
+.dialog-buttons-stacked { flex-direction: column; align-items: stretch; }
+
+/* 일차 표시 on the whole-trip map: a capsule in the day's colour. */
+.map-day-label { position: absolute; z-index: 2; font: inherit; font-size: var(--caption); line-height: 1; padding: 3px 5px; border-radius: 999px;
+  background: var(--bg); color: var(--text); border: 1px solid; cursor: pointer; white-space: nowrap; }
+.map-day-label.hovering { pointer-events: none; z-index: 4; }
+.maplibregl-marker.map-day-label { position: absolute; }
+/* 표시할 일차 고르기… (RecallMapDayFilterView) */
+.map-day-filter { position: absolute; z-index: 5; top: 44px; left: 8px; width: 350px; box-sizing: border-box; padding: 18px; display: flex; flex-direction: column; gap: 14px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--separator); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.22); }
+.map-day-filter h3 { margin: 0; }
+.map-day-filter-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.map-day-filter-row { display: flex; align-items: center; gap: 6px; }
+.map-day-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.map-day-filter p { margin: 0; color: var(--supporting); }
+.map-day-filter-buttons { display: flex; justify-content: space-between; }
+
+/* 모든 사진: 전체 / 월 / 날짜 (PhotoDateControls) and 달력 (PhotoMonthPicker) */
+.photo-date-controls { display: flex; flex-direction: column; gap: 10px; padding: 0 24px 24px; border-bottom: 1px solid var(--separator); }
+.browser-header:has(+ .photo-date-controls) { border-bottom: 0; padding-bottom: 16px; }
+.photo-date-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.photo-date-row .segmented { width: 220px; }
+.photo-date-row .segmented button { flex: 1; }
+.photo-date-caption { display: flex; align-items: baseline; gap: 8px; }
+.photo-date-anchor { position: relative; }
+.month-picker { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: 390px; box-sizing: border-box; padding: 20px; display: flex; flex-direction: column; gap: 16px;
+  background: var(--bg); border: 1px solid var(--separator); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.22); }
+.month-picker-head { display: flex; align-items: center; justify-content: space-between; }
+.month-picker-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px 6px; text-align: center; }
+.month-day { display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 48px; justify-content: center; border: 0; background: none; border-radius: 6px; padding: 0; color: inherit; }
+.month-day.selected { background: rgba(48, 176, 199, 0.15); }
+
+/* InlineTimeText: the photo's time, read as text, typed over in place. */
+.inline-time-text { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.inline-time-text:hover { text-decoration: underline; background: none; }
+.inline-time { font: inherit; padding: 0 2px; }
+
+/* The map's hover preview of a spot (RecallMapPhotoHoverPreview): 160×120 photos, three to a row. */
+.map-photo-preview { position: absolute; z-index: 6; display: flex; flex-direction: column; gap: 8px; padding: 12px; box-sizing: border-box;
+  background: var(--bg); border: 0.5px solid var(--separator, rgba(0,0,0,0.15)); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,0.22); }
+.map-preview-caption { display: flex; align-items: center; gap: 6px; height: 20px; font-size: 11px; }
+.map-preview-caption .spacer { flex: 1; }
+.map-preview-caption button.borderless { border: 0; background: none; padding: 0 2px; font-size: 11px; color: var(--tint); cursor: pointer; }
+.map-preview-body { display: flex; gap: 8px; overflow: hidden; outline: none; scroll-snap-type: x mandatory; }
+.map-preview-body.grid { display: grid; grid-template-columns: repeat(3, 160px); grid-auto-rows: 140px; overflow-y: auto; scrollbar-width: none; scroll-snap-type: y mandatory; }
+.map-preview-cell { display: flex; flex-direction: column; width: 160px; flex: none; scroll-snap-align: start; }
+.map-preview-cell .caption { height: 20px; line-height: 20px; font-size: 11px; white-space: nowrap; overflow: hidden; }
+.map-preview-photo { position: relative; width: 160px; height: 120px; padding: 0; border: 0; border-radius: 4px; overflow: hidden; cursor: pointer;
+  background: color-mix(in srgb, var(--fg, #000) 8%, transparent); display: grid; place-items: center; }
+.map-preview-photo img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.map-preview-photo.selected { box-shadow: inset 0 0 0 2px var(--tint); }
+.map-preview-loading { width: 16px; height: 16px; margin: auto; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite; opacity: 0.5; }
+
+/* 새 묶음 (ItineraryNewRunBar) and the photos it would gather; 묶음 합치기's follow-up question. */
+.new-run-bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 4px 8px; font-size: 11px;
+  border-radius: 6px; background: color-mix(in srgb, var(--tint) 8%, var(--bg)); color: var(--tint); }
+.new-run-bar .new-run-text { color: var(--fg, inherit); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.new-run-bar .spacer, .follow-up .spacer { flex: 1; }
+.new-run-bar button, .follow-up button { font-size: 11px; padding: 2px 8px; }
+.strip-cell.in-new-run, .large-photo.in-new-run { outline: 2px solid var(--tint); outline-offset: 1px; }
+.follow-up { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: var(--hover); }
+
+/* 연결한 장소·랜드마크: a capsule with a pin, the place and its photo count; a click lists its visits. */
+.map-place-pin { display: inline-flex; align-items: center; gap: 4px; max-width: 220px; padding: 3px 7px 3px 4px; font-size: 11px; line-height: 16px;
+  border-radius: 999px; background: var(--bg); border: 0.5px solid var(--separator); color: inherit; cursor: pointer; white-space: nowrap; }
+.map-place-pin-text { overflow: hidden; text-overflow: ellipsis; }
+.map-place-pin-icon { flex: none; width: 14px; height: 14px; border-radius: 50%; background: #e0352b; position: relative; }
+.map-place-pin-icon::after { content: ""; position: absolute; left: 5px; top: 3px; width: 4px; height: 4px; border-radius: 50%; background: #fff; }
+.map-place-visits { position: absolute; z-index: 7; width: 280px; max-height: 320px; overflow-y: auto; padding: 10px; border-radius: 10px; background: var(--bg);
+  border: 0.5px solid var(--separator); box-shadow: 0 6px 20px rgba(0,0,0,0.22); display: flex; flex-direction: column; gap: 4px; }
+.map-place-visits-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 4px; }
+.map-place-visits-head button { border: 0; background: none; cursor: pointer; color: var(--supporting); }
+.map-place-visit { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; text-align: left; cursor: pointer; color: inherit; }
+.map-place-visit:hover { background: var(--hover); }
+
+.subject-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--separator); }
+.subject-main { min-width: 0; }
+
+.large-photo.held img, .large-photo.held .photo-missing { opacity: 0.4; }
+.tray { padding: 8px 12px; border-bottom: 1px solid var(--separator, rgba(128,128,128,.3)); }
+.tray-photos { display: flex; gap: 6px; overflow-x: auto; padding-top: 6px; }
+.tray-photo { position: relative; flex: none; width: 64px; height: 48px; padding: 0; border: 0; border-radius: 4px; overflow: hidden; }
+.tray-photo img { width: 100%; height: 100%; object-fit: cover; }
+
+.sign-suggestions { padding: 6px 12px; border-bottom: 1px solid rgba(128,128,128,.3); }
+.sign-suggestion { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 2px; }
+.itinerary-content .sign-suggestion, .photo-group .sign-suggestion { border-top: 1px solid rgba(128,128,128,.2); margin-top: 4px; }
+.sign-actions { display: flex; gap: 6px; }
+
+.landmark-visit { padding: 4px 0 2px 8px; }
+.landmark-visit.unconfirmed .callout { opacity: .65; }
+.landmark-visit.quiet { opacity: .7; }
+.landmark-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
+
+.day-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 12px; border-bottom: 1px solid rgba(128,128,128,.3); }
+.day-modes label { display: inline-flex; align-items: center; gap: 4px; }
+
+.place-stop-add { padding: 2px 12px; margin-bottom: 14px; }
+.place-stop-name { width: 100%; }
+.place-result { display: flex; justify-content: space-between; text-align: left; width: 100%; }
+
+.suggestion-actions { display: flex; gap: 8px; padding: 2px 0; }
+
+.day-options { margin-left: auto; border: 0; background: transparent; font-size: 16px; line-height: 1; cursor: pointer; }
+
+.quiet-block { margin: 12px 0; padding: 8px; border-radius: 6px; background: color-mix(in srgb, var(--supporting) 6%, transparent); }
+.quiet-block .quiet-title { font-weight: 500; }
+.quiet-block p { margin: 4px 0 8px; font-size: 12px; }
+
+.idle-reading { display: flex; align-items: center; gap: 8px; margin-left: auto; margin-right: 12px; }
+.idle-switch.on { background: var(--tint); color: #fff; }
+.idle-activity .link { margin-left: 6px; background: none; border: 0; color: var(--tint); cursor: pointer; }
+
+.road-bar { position: absolute; top: 46px; left: 8px; right: 56px; z-index: 5; background: var(--overlay); color: var(--text); border: 1px solid var(--separator); border-radius: 6px; display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-top: 1px solid var(--separator); }
+.road-menu-wrap { position: relative; }
+.road-menu { position: absolute; top: 100%; right: 0; z-index: 20; min-width: 220px; padding: 8px; background: var(--overlay); border: 1px solid var(--separator); border-radius: 6px; box-shadow: 0 4px 16px #0003; }
+.road-dataset { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
+.road-anchors { max-height: 220px; overflow: auto; }
+.road-anchor { display: flex; gap: 10px; padding: 2px 0; }
+
+.notebook-chips { position: absolute; left: 8px; bottom: 44px; z-index: 5; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; background: var(--overlay); border: 1px solid var(--separator); border-radius: 6px; }
+.notebook-chips .link { background: none; border: 0; text-align: left; color: var(--tint); cursor: pointer; }
+.notebook-map { height: 220px; border-radius: 6px; overflow: hidden; margin: 8px 0; }
+.notebook-pin { padding: 2px 7px; border: 0; border-radius: 999px; background: #5856d6; color: #fff; font-size: 12px; cursor: pointer; }
+.notebook-pin.on { background: var(--tint); }
+.notebook-basis { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.notebook-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px; }
+.notebook-photo { flex: 0 0 96px; display: flex; flex-direction: column; gap: 4px; background: none; border: 2px solid transparent; border-radius: 6px; padding: 2px; }
+.notebook-photo.selected { border-color: var(--tint); }
+.notebook-photo img, .notebook-photo .photo-missing { width: 100%; height: 72px; object-fit: cover; border-radius: 4px; }
+
+.memo-image { cursor: pointer; display: block; max-width: 100%; max-height: 320px; border-radius: 6px; margin: 6px 0; }
+
+.welcome-recent { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.welcome-recent .link { background: none; border: 0; padding: 2px 0; color: var(--tint); cursor: pointer; }
+.quiet-block .quiet-actions { display: flex; gap: 8px; margin-top: 8px; }
+/* Trip toolbar buttons beside the map mode: 여행 편집 is a split button (Menu with a primary action). */
+.split-button { display: inline-flex; }
+.split-button > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-button > button.chevron { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 3px 6px; }
+.toolbar > button.on { background: var(--selected); border-color: var(--control-border); }
+.browser-header button.on { background: var(--tint); border-color: var(--tint); color: #fff; }
+
+.notices-text { max-height: 60vh; overflow: auto; margin: 0 0 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; user-select: text; }
+
+.book-captions { flex-basis: 100%; order: 3; margin: 4px 0 8px; }
+.book-captions summary { cursor: pointer; font-size: 13px; }
+.book-caption { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.book-caption-head { display: flex; align-items: center; gap: 10px; }
+.book-caption textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.preview-note { opacity: 0.7; font-size: var(--caption); }
+.library-tile-match { display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.library-tile-excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notices-text { max-height: 60vh; overflow: auto; margin: 0 0 12px; font-size: 12px; line-height: 1.5; user-select: text; }
+.notices-text code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+.notices-table { border-collapse: collapse; width: 100%; margin: 6px 0 12px; }
+.notices-table th, .notices-table td { text-align: left; vertical-align: top; padding: 4px 8px; border-bottom: 1px solid var(--separator, rgba(128,128,128,.3)); }
+.notices-table th { font-weight: 600; }
+
+/* Form controls stay inside the 280 px panel (the time zone list ran past its edge). */
+.inspector select, .inspector input, .inspector button { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+
+/* DateField */
+
+/* Map controls follow the window's look (Mac's map controls darken with the map). */
+.app.dark .maplibregl-ctrl-group { background: var(--control); box-shadow: 0 0 0 1px var(--control-border); }
+.app.dark .maplibregl-ctrl-group button + button { border-top: 1px solid var(--control-border); }
+.app.dark .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+.app.dark .maplibregl-ctrl-scale { background: var(--overlay); color: var(--text); border-color: var(--supporting); }
+.app.dark .map-legend { color: var(--text); }
+
+.map .maplibregl-ctrl-bottom-right { margin-bottom: 34px; }
+.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group { display: flex; flex-direction: row-reverse; }
+.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group button + button { border-top: 0; border-right: 1px solid var(--control-border); }
+
+.book-sheet .segmented { display: flex; width: 100%; }
+.book-sheet .segmented button { flex: 1; }
+
+.preview-group { display: inline-flex; }
+.preview-group > button { border-radius: 0; margin-left: -1px; }
+.preview-group > button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.preview-group > button:last-child { border-radius: 0 6px 6px 0; }
+
+.inspector select, .settings-row select { font: inherit; color: var(--text); background: var(--control); border: 1px solid var(--control-border); border-radius: 6px; padding: 2px 6px; max-width: 100%; }
+
+.dialog-title.large { font-size: 22px; font-weight: 600; }
+button.prominent:disabled { background: var(--control); border-color: var(--control-border); color: var(--supporting); filter: none; }
+.photo-date-label { font-size: var(--body); }
+.toolbar > button, .toolbar > .split-button, .toolbar > .segmented, .idle-reading, .idle-reading button { flex: none; white-space: nowrap; }
+.idle-reading { margin-left: 0; }
+.welcome-buttons button.prominent:focus-visible { outline: none; }
+.dialog input:focus-visible, .dialog textarea:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 0; border-color: var(--accent); }
+.btn-icon { flex: none; vertical-align: -2px; margin-right: 5px; }
+.toolbar > button:has(.btn-icon:only-child) .btn-icon { margin-right: 0; }
+.photo-options { align-self: flex-start; }
+.gap-line { display: flex; align-items: center; gap: 6px; min-height: 22px; margin: -12px 0 12px 0; color: color-mix(in srgb, var(--text) 38%, transparent); font-size: var(--caption); }
+.gap-line:hover, .gap-line:focus-within { color: var(--supporting); }
+.gap-rule { flex: 1; height: 1px; background: var(--separator); }
+.gap-line:hover .gap-rule, .gap-line:focus-within .gap-rule { background: var(--control-border); }
+.gap-button { display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; border: 0; background: none; color: inherit; font-size: inherit; box-shadow: none; }
+.gap-button:hover { background: none; color: var(--text); }
+.gap-title { display: none; }
+.gap-line:hover .gap-title, .gap-line:focus-within .gap-title { display: inline; }
+.gap-button.open { color: var(--text); }
+.gap-photos { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px 76px; }
+.gap-photo { width: 64px; height: 48px; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--hover); }
+.gap-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+
+.date-field { display: inline-flex; align-items: stretch; }
+.date-field .date-text { font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-border); border-right: 0; border-radius: 6px 0 0 6px; padding: 3px 6px; width: 9.5em; font-variant-numeric: tabular-nums; }
+.date-stepper { display: inline-flex; flex-direction: column; }
+.date-stepper button { flex: 1; width: 16px; padding: 0; font-size: 6px; line-height: 1; border: 1px solid var(--control-border); background: var(--control); color: inherit; border-radius: 0; }
+.date-stepper button:first-child { border-radius: 0 6px 0 0; border-bottom-width: 0.5px; }
+.date-stepper button:last-child { border-radius: 0 0 6px 0; border-top-width: 0.5px; }
+.dialog:has(.trip-editor) { height: min(587px, 84vh); overflow: hidden; }
+.dialog:has(.trip-editor) .trip-editor { flex: 1; min-height: 0; }
+.dialog:has(.trip-editor) .editor-scroll { flex: 1; min-height: 0; max-height: none; }
+.map-legend .map-credit { color: var(--supporting); text-decoration: none; margin-left: 4px; }
+.map-legend .map-credit:hover { text-decoration: underline; }
+
+/* Small windows and large display scales (the CSS viewport shrinks with the scale: 1920x1080 at 150% is 1280x720) */
+.workspace { position: relative; }
+.detail { min-width: 0; }
+.toolbar { height: 52px; flex-wrap: nowrap; }
+.toolbar [hidden] { display: none !important; }
+.toolbar > .toolbar-titles { min-width: 140px; }
+.map-legend { white-space: nowrap; max-width: calc(100% - 108px); overflow: hidden; }
+.map-legend span { flex: none; }
+.map-legend .map-credit { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1100px) {
+  .inspector { position: absolute; right: 0; top: 0; bottom: 0; z-index: 6; box-shadow: -8px 0 20px rgba(0, 0, 0, 0.2); }
+  /* Under the trip toolbar, not over its buttons. */
+  .workspace:has(.toolbar) > .inspector { top: 53px; }
+}
+.map-credit .short { display: none; }
+.map-legend.wide .map-credit .long { display: inline; }
+.map-legend:not(.wide) .map-credit .short { display: inline; }
+.map-credit .long { display: none; }
+.map-legend.wide .map-credit .long { display: inline; }
+.landing-box { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 22px; margin: -12px 0 12px 0; padding: 2px 8px; border: 1px dashed var(--control-border); border-radius: 6px; background: transparent; color: var(--supporting); font-size: var(--caption); }
+.landing-box.active { border-style: solid; border-color: var(--tint); background: var(--tint-soft); color: var(--text); }
+.landing-box.inner { width: auto; flex: none; margin: 0 2px; padding: 2px 4px; align-self: stretch; }
+.moving-bar { display: flex; align-items: center; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--separator); background: var(--tint-soft); font-size: var(--caption); }
+.moving-bar .spacer { flex: 1; }
+
+/* Measured Mac colours for the bars, bordered controls and fields */
+.toolbar button { background: var(--toolbar); border-color: var(--toolbar-border); }
+.toolbar button:hover { background: var(--hover); }
+.toolbar button.prominent { background: var(--accent); border-color: var(--accent); }
+.segmented { background: var(--toolbar); border-color: var(--toolbar-border); }
+.segmented button.on, .app.dark .segmented button.on { background: var(--seg-on); color: var(--text); }
+.app .statusbar { background: var(--status-bg); color: var(--status-text); }
+.app.light .sidebar { border-right-color: #cbcbcb; }
+.app.dark .sidebar { border-right-color: #000; }
+.search, .dialog input:not([type=checkbox]), .settings-row select, .date-field .date-text { background: var(--field); border-color: var(--field-border); }
+
+.day.drop-over { background: color-mix(in srgb, var(--tint) 18%, transparent); }
+
+.picked-mark { position: absolute; top: 3px; right: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center; pointer-events: none; }
+.picked-mark.large { top: 6px; right: 6px; width: 20px; height: 20px; font-size: 13px; line-height: 20px; }
+.strip-cell { position: relative; }
+.group-time { border: 0; background: none; padding: 0; text-align: left; cursor: text; }
+.group-time:hover { text-decoration: underline dotted; }
+
+/* Confirmations look like the Mac's alert: centred text, buttons stacked, the answer on top and Cancel last. */
+.dialog:has(.alert-buttons) { text-align: center; }
+.dialog:has(.alert-buttons) .dialog-title { font-size: 13px; }
+.alert-buttons { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.alert-buttons button { width: 100%; justify-content: center; }
+.date-stepper button { display: flex; align-items: center; justify-content: center; }
+
+/* 설정 in its own window: the page is the settings, scrolling when the window is short. */
+.app.settings-page { display: block; height: 100vh; overflow: auto; }
+.settings-window { padding: 20px 24px; }
+
+/* The Mac's toolbar runs across the window, over the photo panel too. With the panel open the trip toolbar stretches
+   above it and the panel starts under it, so the actions keep one row where the middle column alone is too narrow. */
+@media (min-width: 1180px) {
+  .workspace:has(> .inspector) .toolbar { width: calc(100% + var(--inspector-w, 290px)); margin-right: calc(-1 * var(--inspector-w, 290px)); position: relative; z-index: 3; }
+  .workspace:has(> .inspector):has(.toolbar) > .inspector { margin-top: 53px; }
+}
+@media (min-width: 1180px) { .workspace:has(> .inspector):has(.toolbar) > .detail { overflow: visible; } }
+
+/* The drag edge of the photo panel (260 to 360, kept); it stands on the panel's left border. */
+.inspector-resizer { flex: none; width: 0; position: relative; z-index: 4; }
+.inspector-resizer::before { content: ""; position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; }
+.inspector-resizer:focus-visible::before { background: var(--tint); opacity: .5; }
+@media (min-width: 1180px) { .workspace:has(> .inspector):has(.toolbar) > .inspector-resizer { margin-top: 53px; } }
+@media (max-width: 1100px) { .inspector-resizer { display: none; } }
+
+/* A sheet comes down from the title bar and the window dims, as on the Mac (about a quarter of a second). */
+@keyframes sheet-in { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+@keyframes dim-in { from { opacity: 0; } to { opacity: 1; } }
+.dialog-backdrop { animation: dim-in 0.2s ease-out; }
+.dialog { animation: sheet-in 0.25s ease-out; }
+@media (prefers-reduced-motion: reduce) { .dialog-backdrop, .dialog { animation: none; } }
+
+/* Windows high contrast (forced colors): the system draws text, borders and the chosen item; nothing may depend on a
+   background colour alone. */
+@media (forced-colors: active) {
+  .photo-tile.selected, .library-tile.selected .library-tile-image, .sidebar-list li.selected, .toolbar > button.on,
+  .segmented button.on, .hop-row.lit, .itinerary-entry.lit, .journal-card.selected { outline: 3px solid Highlight; outline-offset: -3px; }
+  /* The chosen item takes both colours from the system and no text backplate: with the backplate its white text sat on white. */
+  .sidebar-list li.selected, .segmented button.on, .toolbar > button.on, .tile-mark.on, .picked-mark { forced-color-adjust: none; }
+  .sidebar-list li.selected, .segmented button.on, .toolbar > button.on { background: Highlight; color: HighlightText; }
+  .sidebar-list li.selected *, .segmented button.on *, .toolbar > button.on * { color: HighlightText; }
+  .tile-mark, .picked-mark { border: 2px solid CanvasText; background: Canvas; color: CanvasText; }
+  .tile-mark.on, .picked-mark { background: Highlight; color: HighlightText; }
+  .map-legend, .toolbar, .statusbar, .dialog { border: 1px solid CanvasText; }
+  .inspector-resizer::before { background: CanvasText; width: 2px; left: -1px; }
+  .dialog-backdrop { background: transparent; }
+  button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .hop-row.lit, .itinerary-entry.lit { border: 2px solid Highlight; }
+}
+
+/* Read by screen readers and reached with the keyboard, not drawn (the map dots' list). */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; list-style: none; }
+.sr-only button:focus { position: static; width: auto; height: auto; clip: auto; }
+
+/* 묶음 펼치기: the opened group's photos stand where they were taken, the rest of the map steps back (RecallMapExpansion). */
+.map-expanded .map-photo-icon:not(.spread), .map-expanded .map-photo-pin { opacity: 0.4 !important; }
+.map-photo-icon.spread { z-index: 3; }
+.map-expansion-capsule { position: absolute; top: 46px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px; padding: 4px 12px; border-radius: 999px; background: var(--control); border: 1px solid var(--control-border); box-shadow: 0 2px 10px rgba(0,0,0,0.15); font-size: var(--caption); max-width: 70%; }
+.map-expansion-capsule button { border: 0; background: none; padding: 2px 4px; color: var(--tint); cursor: pointer; font: inherit; }
+.map-expansion-capsule span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+.map-place-visit-item { display: flex; flex-direction: column; }
+.map-place-visit-evidence { padding: 0 8px 6px; font-size: 12px; user-select: text; }
+.map-place-visit-evidence summary { cursor: pointer; color: var(--supporting); }
+.map-place-visit-evidence p { margin: 4px 0 0; }
+.quiet-lines { display: flex; flex-direction: column; gap: 2px; font-size: 12px; margin: 2px 0; }
+.quiet-lines .link-button { padding: 0; }
+.map-loading { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 100%; min-height: 120px; background: var(--bg-sunken, rgba(128,128,128,.08)); }
+
+/* The first screen of the last run, drawn before the core is ready: nothing on it acts until the core's answers replace it. */
+.workspace.ghost { pointer-events: none; }
+/* The library is open and the trip is still being read: the kept days can be read, scrolled and changed, not edited. */
+.story.kept > * { pointer-events: none; }

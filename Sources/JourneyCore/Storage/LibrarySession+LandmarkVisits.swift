@@ -291,7 +291,7 @@ public struct LandmarkVisitAnswer: Codable, Identifiable, Equatable, Sendable {
 extension LibrarySession {
     /// The landmark visits the last calculation kept for a trip, with the owner's answers applied.
     public func recallLandmarkVisits(tripID: UUID) throws -> RecallLandmarkVisitSet? {
-        try database.entities("recallLandmarkVisits", as: RecallLandmarkVisitSet.self).last { $0.tripID == tripID }
+        try database.lastEntity("recallLandmarkVisits", tripID: tripID, as: RecallLandmarkVisitSet.self)
     }
 
     /// The spans of a trip's landmark visits (time spent at one landmark).
@@ -303,7 +303,7 @@ extension LibrarySession {
     }
 
     func landmarkCandidates(tripID: UUID) throws -> RecallLandmarkCandidateSet? {
-        try database.entities("recallLandmarkCandidates", as: RecallLandmarkCandidateSet.self).last { $0.tripID == tripID }
+        try database.lastEntity("recallLandmarkCandidates", tripID: tripID, as: RecallLandmarkCandidateSet.self)
     }
 
     /// Keeps the owner's answer to a visit and applies it to the trip's kept visits at once.

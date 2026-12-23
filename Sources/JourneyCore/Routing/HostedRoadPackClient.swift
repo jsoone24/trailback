@@ -1,6 +1,15 @@
-import CryptoKit
+import Crypto
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Where the road pack the app fetches from is hosted, and which pack it trusts.
 public enum HostedRoadPackHost {
@@ -221,7 +230,7 @@ public struct HostedRoadPackCache: Sendable {
         guard stat(path, &info) == 0, Int(info.st_size) == range.count,
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count == range.count else { return nil }
         // The time it was last read is its modification time, moved on at most once a minute.
-        if time(nil) - info.st_mtimespec.tv_sec > 60 { utimes(path, nil) }
+        if Int(time(nil)) - systemModificationSeconds(info) > 60 { systemTouch(path) }
         return data
     }
 
@@ -319,8 +328,17 @@ final class HostedRoadPackTransport: NSObject, URLSessionDataDelegate, @unchecke
         let expect: Expect
         var body = Data()
         var failure: HostedRoadPackFailure?
+        /// Off macOS: where the host sent the request, which `get` then asks itself.
+        var sentOn: URL?
         let done: CheckedContinuation<Data, Error>
     }
+
+    /// Off macOS a request that is sent on is not followed by the session: swift-corelibs URLSession
+    /// can stop the whole process on an internal `try!` (libcurl error 43) when several requests on one
+    /// session are redirected at once, as GitHub's release downloads are. `get` asks the new address
+    /// itself instead, as a fresh request.
+    private struct SentOn: Error { let url: URL }
+    private static let mostHops = 5
 
     private let lock = NSLock()
     private var pending: [Int: Pending] = [:]
@@ -347,6 +365,14 @@ final class HostedRoadPackTransport: NSObject, URLSessionDataDelegate, @unchecke
     /// The request carries the file's address, the range and a generic client name, nothing else: the
     /// languages this Mac is set to, which the system would add of itself, are not sent either.
     func get(_ url: URL, _ expect: Expect) async throws -> Data {
+        var url = url
+        for _ in 0...Self.mostHops {
+            do { return try await getOnce(url, expect) } catch let sent as SentOn { url = sent.url }
+        }
+        throw HostedRoadPackFailure.status(302, retryAfter: nil)
+    }
+
+    private func getOnce(_ url: URL, _ expect: Expect) async throws -> Data {
         guard let session else { throw HostedRoadPackFailure.notOpen }
         var request = URLRequest(url: url)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -391,14 +417,23 @@ final class HostedRoadPackTransport: NSObject, URLSessionDataDelegate, @unchecke
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         let ownHost = task.originalRequest?.url.map(HostedRoadPackHost.isOwnHost) ?? false
+        #if canImport(Darwin)
         completionHandler(ownHost ? nil : request)
+        #else
+        if !ownHost, let next = request.url {
+            lock.withLock { pending[task.taskIdentifier]?.sentOn = next }
+        }
+        completionHandler(nil)
+        #endif
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
         let refused = lock.withLock { () -> Bool in
-            guard let expect = pending[dataTask.taskIdentifier]?.expect else { return true }
-            let failure = Self.refusal(response, expect)
+            guard let entry = pending[dataTask.taskIdentifier] else { return true }
+            // The redirect answer itself; its body is not wanted.
+            if entry.sentOn != nil { return true }
+            let failure = Self.refusal(response, entry.expect)
             pending[dataTask.taskIdentifier]?.failure = failure
             return failure != nil
         }
@@ -421,7 +456,8 @@ final class HostedRoadPackTransport: NSObject, URLSessionDataDelegate, @unchecke
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let entry = lock.withLock({ pending.removeValue(forKey: task.taskIdentifier) }) else { return }
-        if let failure = entry.failure { entry.done.resume(throwing: failure) }
+        if let next = entry.sentOn { entry.done.resume(throwing: SentOn(url: next)) }
+        else if let failure = entry.failure { entry.done.resume(throwing: failure) }
         else if let error { entry.done.resume(throwing: error) }
         else if case .range(let range, _) = entry.expect, entry.body.count != range.count { entry.done.resume(throwing: HostedRoadPackFailure.length) }
         else { entry.done.resume(returning: entry.body) }

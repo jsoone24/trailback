@@ -41,7 +41,7 @@ public struct TripRecallDay: Identifiable, Equatable, Sendable {
             throw LibraryError.temporal(String(localized: "여행 기간과 시간대를 확인하세요."))
         }
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
-        let formatter = DateFormatter()
+        let formatter = ZoneFormatter()
         formatter.calendar = calendar; formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone; formatter.dateFormat = "yyyy-MM-dd"
         let last = calendar.startOfDay(for: trip.end)

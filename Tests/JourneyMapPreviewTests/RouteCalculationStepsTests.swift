@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Journey
+@testable import JourneyCore
 
 /// Each line of a 경로 다시 찾기 names its trip, says which of the steps that run this time it is at in
 /// the owner's words, and how far it has got as a percentage; the count behind it is the line's help.

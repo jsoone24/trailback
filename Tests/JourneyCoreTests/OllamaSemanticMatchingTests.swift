@@ -58,6 +58,7 @@ struct OllamaSemanticMatchingTests {
         #expect(plan.batches.map(\.prepared.request.fingerprint) == reordered.batches.map(\.prepared.request.fingerprint))
     }
 
+#if !os(Windows)
     @Test func matchingHistoryCachesValidatedPairsAndWithdrawalBlocksPendingUse() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let (library, photoInput, photoPrepared, photoReport) = try await AIPhotoPersistenceTests().setup(fixture)
@@ -89,4 +90,5 @@ struct OllamaSemanticMatchingTests {
         #expect(server.bodies.isEmpty)
         #expect(try await reopened.aiLedgerSnapshot().claims.count == 2)
     }
+#endif
 }

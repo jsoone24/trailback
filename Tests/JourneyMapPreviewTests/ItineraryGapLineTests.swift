@@ -1,9 +1,17 @@
+#if canImport(AppKit)
 import AppKit
+#endif
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import SwiftUI
 import Testing
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import Journey
 @testable import JourneyCore
 

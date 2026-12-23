@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "binaries/trailbackd"
+    ],
+    "linux": {
+      "deb": {
+        "section": "graphics",
+        "depends": [
+          "libc6 (>= 2.35)",
+          "libsqlite3-0",
+          "libcurl4t64 | libcurl4",
+          "libxml2",
+          "libtesseract5 | libtesseract4",
+          "tesseract-ocr-kor",
+          "tesseract-ocr-eng",
+          "libde265-0",
+          "tzdata",
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0"
+        ],
+        "desktopTemplate": "linux/trailback.desktop"
+      },
+      "rpm": {
+        "depends": [
+          "libc.so.6(GLIBC_2.35)(64bit)",
+          "sqlite-libs",
+          "libcurl",
+          "tzdata",
+          "libxml2",
+          "tesseract",
+          "tesseract-langpack-kor",
+          "tesseract-langpack-eng"
+        ],
+        "desktopTemplate": "linux/trailback.desktop"
+      },
+      "appimage": {
+        "files": {}
+      }
+    },
+    "resources": {
+      "binaries/onnx/libonnxruntime.so.1": "lib/libonnxruntime.so.1",
+      "binaries/models/dinov2-small-int8.onnx": "resources/Models/dinov2-small-int8.onnx",
+      "binaries/turbojpeg/libturbojpeg.so.0": "lib/libturbojpeg.so.0",
+      "binaries/heif/libheif.so.1": "lib/libheif.so.1",
+      "binaries/heif/plugins/": "lib/heif-plugins/",
+      "binaries/tesseract/lib/": "lib/tesseract/",
+      "binaries/tesseract/tessdata/": "tessdata/",
+      "../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../../LICENSE": "licenses/LICENSE",
+      "binaries/licenses/": "licenses/",
+      "../../licenses/": "licenses/extra/"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/48x48.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/icon.png"
+    ]
+  }
+}

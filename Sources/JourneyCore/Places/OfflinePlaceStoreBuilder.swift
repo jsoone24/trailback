@@ -1,6 +1,12 @@
-import CryptoKit
+import Crypto
 import CSQLite
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// Builds the offline place store (`OfflinePlaceStore`): public-transport lines with their stops,

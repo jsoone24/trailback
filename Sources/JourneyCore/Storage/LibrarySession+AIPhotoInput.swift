@@ -75,7 +75,7 @@ extension LibrarySession {
               let access = try resolve(source) else { throw AIPhotoError.photoUnavailable }
         defer { withExtendedLifetime(access) {} }
         let original = try SafePath.resolve(photo.relativePath, under: access.url)
-        guard FileManager.default.isReadableFile(atPath: original.path) else { throw AIPhotoError.photoUnavailable }
+        guard WindowsFileGuard.isReadableFile(original) else { throw AIPhotoError.photoUnavailable }
         guard try FileFingerprint.read(original) == photo.fingerprint else { throw AIPhotoError.changedOriginal }
         guard photo.fingerprint.bytes <= 512 * 1024 * 1024 else { throw AIPhotoError.invalidImage }
         let digest = try FileDigest.sha256(of: original)

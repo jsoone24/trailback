@@ -1,6 +1,8 @@
 import Testing
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 @testable import JourneyCore
 
 struct PhotoCompletenessTests {

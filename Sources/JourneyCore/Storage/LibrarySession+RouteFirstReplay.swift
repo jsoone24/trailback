@@ -870,7 +870,7 @@ extension LibrarySession {
             days.firstIndex { $0.contains(time) } ?? (time < days[0].interval.start ? 0 : days.count - 1)
         }
         func clock(_ time: Date) -> String {
-            let formatter = DateFormatter()
+            let formatter = ZoneFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "HH:mm"
             formatter.timeZone = TimeZone(identifier: days[dayIndex(time)].timeZoneID(at: time, fallback: fallback)) ?? .gmt
             return formatter.string(from: time)

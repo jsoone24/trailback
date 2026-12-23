@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 
 @testable import JourneyCore
@@ -92,28 +95,46 @@ final class RoadPackHostStub: URLProtocol, @unchecked Sendable {
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  #if canImport(Darwin)
   override func stopLoading() {}
+  override func startLoading() { load() }
+  #else
+  // swift-corelibs starts and cancels loads on the session's own queue, so a host that holds its answer
+  // back would hold the session too (no cancel, no time limit). Answer from another thread, and say
+  // nothing once the load is stopped, as a load on its own thread does on macOS.
+  private let stopped = Locked(false)
+  override func stopLoading() { stopped.withLock { $0 = true } }
+  override func startLoading() { nonisolated(unsafe) let load = self; DispatchQueue.global().async { load.load() } }
+  #endif
 
-  override func startLoading() {
+  private var listener: URLProtocolClient? {
+    #if canImport(Darwin)
+    client
+    #else
+    stopped.withLock { $0 } ? nil : client
+    #endif
+  }
+
+  private func load() {
     guard let url = request.url, let host = Self.hosts.withLock({ $0[url.host ?? ""]?.host }) else {
-      client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost)); return
+      listener?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost)); return
     }
     let answer = host.answer(request)
     if answer.delay > 0 { Thread.sleep(forTimeInterval: answer.delay) }
-    if let code = answer.error { client?.urlProtocol(self, didFailWithError: URLError(code)); return }
+    if let code = answer.error { listener?.urlProtocol(self, didFailWithError: URLError(code)); return }
     if let target = answer.sentOnTo, let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": target.absoluteString]) {
       // The session's delegate decides whether the request goes on; when it does not, the 302 is the
       // answer, and when it does, this load is stopped and what it says after is not heard.
       var onward = request; onward.url = target
-      client?.urlProtocol(self, wasRedirectedTo: onward, redirectResponse: response)
-      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocolDidFinishLoading(self)
+      listener?.urlProtocol(self, wasRedirectedTo: onward, redirectResponse: response)
+      listener?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      listener?.urlProtocolDidFinishLoading(self)
       return
     }
     guard let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers) else { return }
-    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: answer.body)
-    client?.urlProtocolDidFinishLoading(self)
+    listener?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    listener?.urlProtocol(self, didLoad: answer.body)
+    listener?.urlProtocolDidFinishLoading(self)
   }
 }
 
@@ -515,7 +536,8 @@ struct HostedRoadPackClientTests {
     let client = try #require(HostedRoadPackClient(baseURL: named.baseURL, packID: named.packID, cacheRoot: root))
     let source = OpenStreetMapAreaSource.current(defaults, hosted: client, withoutStores: true)
     #expect(source.pack === client && source.allowsPublicServer && source.store == nil)
-    #expect(defaults.persistentDomain(forName: suite) == nil)
+    // swift-corelibs answers an empty domain where Apple's answers nil.
+    #expect((defaults.persistentDomain(forName: suite) ?? [:]).isEmpty)
     #expect(UserDefaults.standard.object(forKey: String(Named.addressArgument.dropFirst())) == nil && UserDefaults.standard.object(forKey: String(Named.idArgument.dropFirst())) == nil)
     #expect(HostedRoadPackCache.folderName(standIn: true) != HostedRoadPackCache.folderName(standIn: false))
     #expect(client.cache.folder.path == root.appending(path: id).path && !FileManager.default.fileExists(atPath: root.path))
@@ -526,6 +548,7 @@ struct HostedRoadPackClientTests {
   /// A stand-in on this Mac is asked at its own address and nowhere else: when it answers by sending the
   /// request on to another address, nothing is asked there and there is no pack, for the directory and
   /// for a chunk alike. A pack that is not on this Mac is followed where its host sends, as before.
+#if canImport(Darwin) // swift-corelibs URLProtocol clients cannot report a redirect
   @Test func aStandInThatSendsTheRequestOnToAnotherAddressIsNotFollowed() async throws {
     let built = try Packs.built(Packs.wide(), samples: 2)
     let id = built.pack.packID
@@ -558,6 +581,7 @@ struct HostedRoadPackClientTests {
     #expect(await hosted.open() && hosted.opened?.packID == id)
     #expect(first.requests.map(\.name) == [HostedRoadPack.directoryName] && elsewhere.requests.map(\.name) == [HostedRoadPack.directoryName])
   }
+#endif
 
   // MARK: 3. What is kept
 

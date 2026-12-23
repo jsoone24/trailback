@@ -1,5 +1,14 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
+#if os(Windows)
+import WinSDK
+#endif
 
 /// Actor-confined disposable cache. One nonblocking library lock bounds app-created entries
 /// across jobs/configurations. Full, corrupt or unavailable storage permits uncached computation.
@@ -18,6 +27,9 @@ final class NativePhotoFeatureCache {
     private let maximumEntries: Int
     private let maximumBytes: Int
     private var lockDescriptor: Int32 = -1
+    #if os(Windows)
+    private var lockHandle: HANDLE?
+    #endif
     private var canPersist = false
     private var entries = 0
     private var bytes = 0
@@ -34,17 +46,37 @@ final class NativePhotoFeatureCache {
             try? FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         }
         guard Self.validDirectory(root) else { return }
+        #if os(Windows)
+        // The lock file is opened with no sharing and kept open: a second process (or library session) cannot open it, which holds
+        // the cache to one writer as flock does elsewhere. A sharing violation or any other failure leaves the cache memory-only.
+        let lockPath = WindowsFileGuard.mended(root.appendingPathComponent(".capacity.lock").path).replacingOccurrences(of: "/", with: "\\")
+        let handle = lockPath.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_ALWAYS), DWORD(FILE_ATTRIBUTE_NORMAL) | DWORD(FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return }
+        var size = LARGE_INTEGER()
+        guard GetFileType(handle) == DWORD(FILE_TYPE_DISK), GetFileSizeEx(handle, &size), size.QuadPart == 0 else { _ = CloseHandle(handle); return }
+        lockHandle = handle
+        guard let usage = capacityUsage() else { return }
+        entries = usage.entries;bytes = usage.bytes;canPersist = true
+        #else
         let lockURL = root.appendingPathComponent(".capacity.lock")
-        let fd = lockURL.path.withCString { Darwin.open($0,O_CREAT|O_RDWR|O_NOFOLLOW,0o600) }
+        let fd = systemOpen(lockURL.path, O_CREAT|O_RDWR|O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return }
         var status = stat()
         guard fstat(fd,&status) == 0, (status.st_mode & S_IFMT) == S_IFREG,status.st_nlink == 1,status.st_size == 0,
-              flock(fd,LOCK_EX|LOCK_NB) == 0 else { Darwin.close(fd);return }
+              flock(fd,LOCK_EX|LOCK_NB) == 0 else { systemClose(fd);return }
         lockDescriptor = fd
         guard let usage = capacityUsage() else { return }
         entries = usage.entries;bytes = usage.bytes;canPersist = true
+        #endif
     }
-    deinit { if lockDescriptor >= 0 { Darwin.close(lockDescriptor) } }
+    deinit {
+        if lockDescriptor >= 0 { systemClose(lockDescriptor) }
+        #if os(Windows)
+        if let lockHandle { _ = CloseHandle(lockHandle) }
+        #endif
+    }
 
     func feature(jpeg: Data) throws -> (value:NativePhotoFeaturePrint,cached:Bool,persisted:Bool) {
         try Task.checkCancellation()
@@ -52,7 +84,7 @@ final class NativePhotoFeatureCache {
         let digest = AIContentDigest.sha256(jpeg)
         let version = root.appendingPathComponent("v1",isDirectory:true)
         let folder = version.appendingPathComponent(configuration.fingerprint,isDirectory:true)
-        let path = folder.appendingPathComponent(digest+".json")
+        let path = folder.appendingPathComponent(digest+".json", isDirectory: false)
         if Self.validDirectory(root),Self.validDirectory(version),Self.validDirectory(folder),
            let data = Self.boundedRead(path),let record = try? JSONDecoder().decode(Record.self,from:data),
            record.version == 1,record.previewSHA256 == digest,record.configurationSHA256 == configuration.fingerprint,
@@ -112,7 +144,7 @@ final class NativePhotoFeatureCache {
     }
     private static func boundedRead(_ url: URL) -> Data? {
         guard let values = try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),values.isRegularFile == true,values.isSymbolicLink != true,
-              let size = values.fileSize,(1...131_072).contains(size),let file = try? FileHandle(forReadingFrom:url) else { return nil }
+              let size = values.fileSize,(1...131_072).contains(size),let file = try? WindowsFileGuard.readingHandle(url) else { return nil }
         defer { try? file.close() }
         guard let data = try? file.read(upToCount:131_073),data.count == size else { return nil }
         return data

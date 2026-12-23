@@ -1,5 +1,11 @@
 import CSQLite
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// The offline place store (`JourneyTool build-place-store`): public-transport lines with their stops,
@@ -83,8 +89,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
         guard meta["format"] == OfflinePlaceStoreBuilder.format else { throw Unavailable.notAStore }
         guard meta["complete"] == "1" else { throw Unavailable.incomplete }
         guard let coverage = meta["coverage"].flatMap({ E7Box(values: $0, e7: true) }) else { throw Unavailable.notAStore }
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { throw Unavailable.missing }
+        guard let size = WindowsFileGuard.fileSize(atPath: url.path) else { throw Unavailable.missing }
         var counts: [String: Int] = [:]
         for key in ["lines", "line_stops", "line_ways", "stops", "stop_areas", "places", "landmarks", "regions", "airports"]
             + OfflineTransitMode.allCases.map({ "lines_\($0)" }) {
@@ -94,7 +99,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
         var wanted: [String] = []
         for language in languages where held.contains(language) && !wanted.contains(language) { wanted.append(language) }
         return OfflinePlaceStore(url: url, buildID: meta["build_id"] ?? "", osmBase: meta["osm_base"] ?? "", coverage: coverage,
-            sizeBytes: Int64(info.st_size), counts: counts, nameLanguages: wanted)
+            sizeBytes: size, counts: counts, nameLanguages: wanted)
     }
 
     /// One connection for a batch of questions; for a hosted pack, one reader of its blocks.
@@ -157,6 +162,27 @@ public struct OfflinePlaceStore: Sendable, Equatable {
             let parts = try OfflinePlaceGeometry.decode(stored)
             outlineParts[row.key] = parts
             return parts
+        }
+
+        /// The footprints decoded at the spots named so far, by key, each with the bytes it was decoded from: the spots of a trip lie among
+        /// the same few hundred places, and a footprint is a compressed outline that costs more to unpack than the row to read.
+        private var decodedFootprints: [Int64: (bytes: [UInt8], parts: [E7Part])] = [:]
+        /// `row.landmark()`, with the footprint taken from an earlier spot's unpacking when the stored bytes are the same.
+        private func landmarkOf(_ row: OfflinePlaceRow) throws -> LandmarkFootprint? {
+            guard let placeClass = OfflinePlaceClass(rawValue: row.placeClass) else { return nil }
+            var parts: [E7Part]?
+            if let stored = row.footprint {
+                if let held = decodedFootprints[row.key], held.bytes == stored { parts = held.parts }
+                else {
+                    let decoded = try OfflinePlaceGeometry.decode(stored)
+                    if decodedFootprints.count >= 2_048 { decodedFootprints.removeAll() }
+                    decodedFootprints[row.key] = (stored, decoded)
+                    parts = decoded
+                }
+            }
+            return LandmarkFootprint(key: row.key, placeClass: placeClass, rank: row.rank, point: row.point, areaSquareMetres: row.areaSquareMetres,
+                population: row.population, wikidata: row.wikidata, names: row.names, isRegion: row.flags & OfflinePlaceStoreBuilder.regionFlag != 0,
+                footprint: parts)
         }
 
         /// Stops within `radius` metres serving any of `modes`, nearest first.
@@ -351,7 +377,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
             var landmark: LandmarkFootprint?, open: LandmarkFootprint?
             let here = E7Box(south: Int64(point.lat), west: Int64(point.lon), north: Int64(point.lat), east: Int64(point.lon))
             try rows.places(meeting: here, Self.spotKinds, details: true) { row in
-                guard let place = try row.landmark(), let footprint = place.footprint, OfflinePlaceGeometry.contains(footprint, point) else { return }
+                guard let place = try landmarkOf(row), let footprint = place.footprint, OfflinePlaceGeometry.contains(footprint, point) else { return }
                 func smaller(_ current: LandmarkFootprint?) -> Bool {
                     guard let current else { return true }
                     return place.areaSquareMetres != current.areaSquareMetres ? place.areaSquareMetres < current.areaSquareMetres : place.key < current.key
@@ -372,7 +398,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
             let box = OfflinePlaceGeometry.box(around: point, metres: Self.settlementReach)
             var settlements: [LandmarkFootprint] = []
             try rows.places(meeting: box, .settlements, details: true) { row in
-                if let place = try row.landmark() { settlements.append(place) }
+                if let place = try landmarkOf(row) { settlements.append(place) }
             }
             var outlines: [OfflinePlaceRow] = []
             try rows.places(meeting: OfflinePlaceGeometry.box(around: point, metres: Self.boundarySlack), Self.outlineKinds, details: true) { row in
@@ -415,7 +441,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
                 var far: [LandmarkFootprint] = []
                 let near = Set(settlements.map(\.key))
                 try rows.places(meeting: OfflinePlaceGeometry.box(around: point, metres: Self.ownerReach), Self.ownerKinds, details: true) { row in
-                    guard !near.contains(row.key), let place = try row.landmark(), unowned.contains(where: { Self.owns($0, place) }) else { return }
+                    guard !near.contains(row.key), let place = try landmarkOf(row), unowned.contains(where: { Self.owns($0, place) }) else { return }
                     far.append(place)
                 }
                 if !far.isEmpty { (best, town) = try choose(far) }
@@ -490,7 +516,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
             var named: LandmarkFootprint?, admin: LandmarkFootprint?
             try rows.places(meeting: here, Self.areaKinds, details: true) { row in
                 guard OfflinePlaceClass.areaClasses.contains(row.placeClass), !row.names.isEmpty,
-                      let place = try row.landmark(), let footprint = place.footprint, OfflinePlaceGeometry.contains(footprint, point) else { return }
+                      let place = try landmarkOf(row), let footprint = place.footprint, OfflinePlaceGeometry.contains(footprint, point) else { return }
                 func before(_ current: LandmarkFootprint?, byRank: Bool) -> Bool {
                     guard let current else { return true }
                     // An island or islet holding the spot is where it is: the archipelago around it never
@@ -531,7 +557,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
         init(_ url: URL) throws {
             self.url = url
             // The plain open says why a file cannot be read (absent, or not allowed by macOS).
-            let descriptor = Darwin.open(url.path, O_RDONLY)
+            let descriptor = systemOpen(url.path, O_RDONLY)
             guard descriptor >= 0 else {
                 switch errno {
                 case EPERM, EACCES: throw Unavailable.permission
@@ -539,7 +565,7 @@ public struct OfflinePlaceStore: Sendable, Equatable {
                 default: throw Unavailable.io
                 }
             }
-            Darwin.close(descriptor)
+            systemClose(descriptor)
             var components = URLComponents()
             components.scheme = "file"; components.path = url.path
             components.queryItems = [URLQueryItem(name: "mode", value: "ro"), URLQueryItem(name: "immutable", value: "1")]
@@ -551,7 +577,13 @@ public struct OfflinePlaceStore: Sendable, Equatable {
             // ends and takes it back page by page in the kernel, so a large one kept nothing between
             // questions and only cost time; several connections doing that at once queued in the kernel
             // and asking on all cores was slower than on one. The file's pages stay in the system's cache.
+            #if canImport(Darwin)
             try exec("PRAGMA cache_size=-64")
+            #else
+            // The SQLite the app carries elsewhere keeps its cache between questions: with four pages of it the same index
+            // pages were read from the system for every question.
+            try exec("PRAGMA cache_size=-16384")
+            #endif
         }
         deinit { for statement in statements.values { sqlite3_finalize(statement) }; sqlite3_close(db) }
 
@@ -623,6 +655,20 @@ extension OfflinePlaceStore {
     public static func knownLocations(_ defaults: UserDefaults = .standard, withoutStores: Bool = OfflineStoreAccess.launchedWithoutStores) -> [URL] {
         guard !withoutStores else { return [] }
         var paths = (defaults.stringArray(forKey: registryKey) ?? []).filter { !$0.isEmpty }
+        #if !canImport(Darwin)
+        // The same look as below on the Mac, over the local drives this system lists (drive letters, mount points): the top of
+        // each drive and its `osm` folder only, the startup drive and network shares left out. Nothing is listed or opened beyond
+        // those two paths, so a slow drive costs two lookups.
+        if paths.isEmpty {
+            for root in LocalVolumes.roots() {
+                for candidate in [root.appendingPathComponent(fileName), root.appendingPathComponent("osm").appendingPathComponent(fileName)]
+                    where FileManager.default.fileExists(atPath: candidate.path) {
+                    paths.append(candidate.path)
+                }
+            }
+        }
+        #endif
+        #if canImport(Darwin)
         if paths.isEmpty {
             let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsRootFileSystemKey]
             let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]) ?? []
@@ -635,6 +681,7 @@ extension OfflinePlaceStore {
                 }
             }
         }
+        #endif
         var seen = Set<String>()
         return paths.filter { seen.insert($0).inserted }.map { URL(fileURLWithPath: $0) }
     }
@@ -694,7 +741,7 @@ public final class OfflinePlaceStoreOpener: @unchecked Sendable {
     private var waiters: [UUID: CheckedContinuation<OfflinePlaceStore?, Error>] = [:]
     private var started = 0
 
-    public init() { open = { OfflinePlaceStore.resolveReporting() } }
+    public init() { open = { @Sendable in OfflinePlaceStore.resolveReporting() } }
     public init(open: @escaping @Sendable () -> OfflinePlaceStore?) { self.open = { (open(), false) } }
     /// For tests: an opening that also says whether the drive was refused.
     static func reporting(_ open: @escaping @Sendable () -> (store: OfflinePlaceStore?, denied: Bool)) -> OfflinePlaceStoreOpener {

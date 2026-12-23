@@ -1,4 +1,3 @@
-import Compression
 import Foundation
 
 extension WorldTimeZoneIndex {
@@ -33,14 +32,13 @@ extension WorldTimeZoneIndex {
         var expanded = Data(count: manifest.indexBytes)
         let count = expanded.withUnsafeMutableBytes { destination in
             compressed.withUnsafeBytes { source in
-                compression_decode_buffer(destination.bindMemory(to: UInt8.self).baseAddress!, manifest.indexBytes,
-                    source.bindMemory(to: UInt8.self).baseAddress!.advanced(by: 16), compressed.count - 16, nil, COMPRESSION_LZFSE)
+                BlockCompression.decode(UnsafeRawBufferPointer(rebasing: source[16...]), into: destination, .lzfse)
             }
         }
         guard count == manifest.indexBytes, FileDigest.sha256(expanded) == manifest.indexSHA256 else {
             throw LibraryError.temporal(String(localized: "시간대 경계 자료의 내용 검증에 실패했습니다."))
         }
-        try expanded.write(to: cache, options: .atomic)
+        try ReplaceableFile.write(expanded, to: cache)
         return try WorldTimeZoneIndex(url: cache)
     }
 }

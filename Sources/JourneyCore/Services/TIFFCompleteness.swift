@@ -10,8 +10,10 @@ enum TIFFCompleteness {
     }
     private static let widths: [UInt64: UInt64] = [1:1, 2:1, 3:2, 4:4, 5:8, 6:1, 7:1, 8:2, 9:4, 10:8, 11:4, 12:8, 13:4, 16:8, 17:8, 18:8]
 
-    static func check(_ url: URL) throws {
-        let reader = try ImageContainerReader(url, format: "TIFF")
+    static func check(_ url: URL) throws { try check(reader: ImageContainerReader(url, format: "TIFF")) }
+    static func check(_ data: Data) throws { try check(reader: ImageContainerReader(data, format: "TIFF")) }
+
+    private static func check(reader: ImageContainerReader) throws {
         let signature = try reader.read(at: 0, count: 2)
         guard signature == Data([73,73]) || signature == Data([77,77]) else { throw invalid }
         let little = signature[0] == 73

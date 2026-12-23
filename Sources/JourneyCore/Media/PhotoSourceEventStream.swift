@@ -1,7 +1,13 @@
 #if os(macOS)
 import Foundation
 import CoreServices
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 
 /// Advisory filesystem changes, never an acknowledgement that a photo is complete or imported.
 public struct PhotoSourceEventBatch: Sendable, Equatable {

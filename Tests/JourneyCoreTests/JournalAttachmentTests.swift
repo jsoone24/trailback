@@ -98,6 +98,7 @@ import Foundation
         #expect(blocks.map(JournalMarkdown.plainText) == ["둘째 날", "    ☐ 표 사기", "일정표", "—————", nil])
     }
 
+#if !os(Windows) // AttributedString indexes do not link in the Windows Foundation (BigString)
     @Test func inlineMarkdownKeepsWhitespaceAndLinksAttachments() throws {
         let id = "\(UUID().uuidString).pdf"
         let text = JournalMarkdown.inline("**굵게**\n[표](journey-attachment:\(id)) [웹](https://example.com)")
@@ -105,10 +106,15 @@ import Foundation
         let links = text.runs.compactMap(\.link)
         #expect(links.map(\.absoluteString) == ["journey-attachment:\(id)", "https://example.com"])
         #expect(JournalAttachment.id(from: links[0]) == id)
+        #if canImport(Darwin)
         #expect(text.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+        #else
+        #expect(text.runs.contains { $0[JournalInlineStyleAttribute.self] == InlineMarkdown.Style.stronglyEmphasized.rawValue })
+        #endif
         // An image that is not on a line of its own still opens its file.
         let inlineImage = JournalMarkdown.inline("사진 ![a](journey-attachment:\(id)) 끝")
         #expect(inlineImage.runs.compactMap(\.link).count == 1)
         #expect(String(JournalMarkdown.inline("[깨진 링크(").characters) == "[깨진 링크(")
     }
+#endif
 }

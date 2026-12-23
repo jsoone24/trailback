@@ -1,6 +1,10 @@
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(PDFKit)
 import PDFKit
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -119,6 +123,7 @@ struct JournalNotebookTests {
         #expect(restored.cells==saved.cells && restored.sources==saved.sources)
     }
 
+#if canImport(PDFKit)
     @Test func exportPrintsPhotoBlocksInCaptureOrderWithTheMemoBeforeItsPhotoAndSearchFindsHumanNotes() async throws {
         let f=try ArchiveFixture();defer{f.clean()}
         let (library,initial)=try await setup(f)
@@ -137,6 +142,8 @@ struct JournalNotebookTests {
         #expect(try await library.journalSnapshot().matching("메모검증").first?.revision.id==saved.id)
         #expect(try await library.journalSnapshot().matching("마지막 장소").count==1)
     }
+#endif
+#if canImport(PDFKit)
     @Test func exportPrintsAMarkdownMemoAsTextAndItsPastedImage() async throws {
         let f=try ArchiveFixture();defer{f.clean()}
         let (library,initial)=try await setup(f)
@@ -157,6 +164,7 @@ struct JournalNotebookTests {
         #expect(!text.contains("journey-attachment") && !text.contains("**") && !text.contains("# 공항"))
         #expect(text.contains("사라진 사진.png") && !text.contains("게이트.png"))
     }
+#endif
     @Test func notebookMemoryForAIAssistanceUsesCurrentCellsAndNeverHiddenLegacyText() async throws {
         let f=try ArchiveFixture();defer{f.clean()}
         let (library,initial)=try await setup(f)

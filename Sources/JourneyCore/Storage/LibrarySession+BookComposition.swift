@@ -3,7 +3,7 @@ import Foundation
 extension LibrarySession {
     /// Append order comes from the database, never a potentially changed system clock.
     public func bookCompositionHistory(tripID: UUID) throws -> [BookCompositionRevision] {
-        try database.entities("bookCompositionRevision", as: BookCompositionRevision.self).filter { $0.tripID == tripID }
+        try database.entities("bookCompositionRevision", tripID: tripID, as: BookCompositionRevision.self)
     }
 
     /// `days` lets the composition keep trip days that have photos but no saved record (see `bookJournals`).

@@ -2,7 +2,7 @@ import Foundation
 
 extension LibrarySession {
     public func recallPinnedRouteHistory(tripID: UUID) throws -> [RecallPinnedRouteRevision] {
-        try database.entities("recallPinnedRoute", as: RecallPinnedRouteRevision.self).filter { $0.tripID == tripID }
+        try database.entities("recallPinnedRoute", tripID: tripID, as: RecallPinnedRouteRevision.self)
     }
 
     public func prepareRecallPinnedRoute(tripID: UUID, movementID: UUID,

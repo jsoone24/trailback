@@ -2,7 +2,7 @@ import Foundation
 
 extension LibrarySession {
     public func flightCabinPhotoLinks(tripID: UUID) throws -> [FlightCabinPhotoLink] {
-        let history = try database.entities("flightCabinPhotoLink", as: FlightCabinPhotoLink.self).filter { $0.tripID == tripID }
+        let history = try database.entities("flightCabinPhotoLink", tripID: tripID, as: FlightCabinPhotoLink.self)
         let replaced = Set(history.compactMap(\.supersedesID))
         let activeTickets = Set(try flightTicketNotes(tripID: tripID).map(\.id))
         return history.reversed().filter { $0.linked && !replaced.contains($0.id) && activeTickets.contains($0.ticketNoteID) }

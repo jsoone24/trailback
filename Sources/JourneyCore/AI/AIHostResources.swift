@@ -1,5 +1,14 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
+#if os(Windows)
+import WinSDK
+#endif
 
 public enum AIHostMemoryPressure: String, Codable, Sendable { case normal, warning, critical, unavailable }
 public enum AIResourceWorkload: Sendable { case nativeOCR, languageModel(fileBytes: UInt64) }
@@ -34,6 +43,7 @@ public struct AIHostResourceSnapshot: Codable, Sendable {
 public enum AIHostResources {
     /// Read-only host observation. Free plus volatile purgeable pages is an estimate; inactive anonymous pages are not assumed free.
     public static func current() -> AIHostResourceSnapshot {
+        #if canImport(Darwin)
         var raw: Int32 = 0, length = MemoryLayout<Int32>.size
         let pressure: AIHostMemoryPressure
         if sysctlbyname("kern.memorystatus_vm_pressure_level", &raw, &length, nil, 0) == 0 {
@@ -54,5 +64,56 @@ public enum AIHostResources {
             if !overflow { available = bytes }
         }
         return AIHostResourceSnapshot(pressure: pressure, reclaimableBytes: available, physicalBytes: ProcessInfo.processInfo.physicalMemory, sampledUptime: ProcessInfo.processInfo.systemUptime)
+        #elseif os(Linux)
+        return linuxSnapshot()
+        #elseif os(Windows)
+        return windowsSnapshot()
+        #else
+        // Not yet observed on Windows: "unavailable" makes every admission check refuse, so
+        // local AI does not start on a guess (it is off by default).
+        return AIHostResourceSnapshot(pressure: .unavailable, reclaimableBytes: nil, physicalBytes: ProcessInfo.processInfo.physicalMemory, sampledUptime: ProcessInfo.processInfo.systemUptime)
+        #endif
     }
+    #if os(Linux)
+    /// MemAvailable is the kernel's own estimate of what can be given out without swapping (free plus reclaimable cache); pressure is
+    /// the kernel's stall time from /proc/pressure/memory (the "some" share of the last 10 seconds), or, where the kernel has none,
+    /// how much of the memory is left.
+    public static func linuxSnapshot(meminfo: String? = try? String(contentsOfFile: "/proc/meminfo", encoding: .utf8),
+                              pressureFile: String? = try? String(contentsOfFile: "/proc/pressure/memory", encoding: .utf8)) -> AIHostResourceSnapshot {
+        let physical = ProcessInfo.processInfo.physicalMemory
+        var available: UInt64?
+        for line in (meminfo ?? "").split(separator: "\n") where line.hasPrefix("MemAvailable:") {
+            if let kilobytes = line.split(separator: " ").dropFirst().first.flatMap({ UInt64($0) }) { available = kilobytes * 1024 }
+        }
+        var pressure: AIHostMemoryPressure = .unavailable
+        if let available {
+            if let stall = pressureFile?.split(separator: "\n").first(where: { $0.hasPrefix("some") })?.split(separator: " ")
+                .first(where: { $0.hasPrefix("avg10=") }).flatMap({ Double($0.dropFirst(6)) }) {
+                pressure = stall >= 40 ? .critical : stall >= 10 ? .warning : .normal
+            } else if physical > 0 {
+                let share = Double(available) / Double(physical)
+                pressure = share < 0.05 ? .critical : share < 0.10 ? .warning : .normal
+            }
+        }
+        return AIHostResourceSnapshot(pressure: pressure, reclaimableBytes: available, physicalBytes: physical, sampledUptime: ProcessInfo.processInfo.systemUptime)
+    }
+    #endif
+    #if os(Windows)
+    /// GlobalMemoryStatusEx: ullAvailPhys is what can be given out now (standby and free pages); pressure is how much of the
+    /// physical memory is left: under 5% critical, under 10% warning.
+    static func windowsSnapshot() -> AIHostResourceSnapshot {
+        var status = MEMORYSTATUSEX()
+        status.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
+        guard GlobalMemoryStatusEx(&status) else {
+            return AIHostResourceSnapshot(pressure: .unavailable, reclaimableBytes: nil, physicalBytes: ProcessInfo.processInfo.physicalMemory, sampledUptime: ProcessInfo.processInfo.systemUptime)
+        }
+        let physical = UInt64(status.ullTotalPhys), available = UInt64(status.ullAvailPhys)
+        let pressure: AIHostMemoryPressure
+        if physical > 0, available <= physical {
+            let share = Double(available) / Double(physical)
+            pressure = share < 0.05 ? .critical : share < 0.10 ? .warning : .normal
+        } else { pressure = .unavailable }
+        return AIHostResourceSnapshot(pressure: pressure, reclaimableBytes: physical > 0 && available <= physical ? available : nil, physicalBytes: physical, sampledUptime: ProcessInfo.processInfo.systemUptime)
+    }
+    #endif
 }

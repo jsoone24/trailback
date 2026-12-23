@@ -1,7 +1,12 @@
-import Compression
-import CryptoKit
+import Crypto
 import CSQLite
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// Builds the offline road store (`OfflineRoadStore`) from OpenStreetMap OPL lines whose ways carry
@@ -146,7 +151,7 @@ public final class OfflineRoadStoreBuilder {
             lengths = point.lengths
             for index in 0..<Self.bucketCount {
                 let path = bucketFile(index).path
-                if files.fileExists(atPath: path) { guard truncate(path, off_t(lengths[index])) == 0 else { throw BuildError.io(path) } }
+                if files.fileExists(atPath: path) { guard systemTruncate(path, Int(lengths[index])) else { throw BuildError.io(path) } }
                 else if lengths[index] > 0 { throw BuildError.io("잃어버린 \(path)") }
             }
         } else {
@@ -224,7 +229,7 @@ public final class OfflineRoadStoreBuilder {
         if !inWays { try startWays() }
         if joinsLocations { try join() }
         try flushAll()
-        try JSONEncoder().encode(Ingested(counts: counts, lengths: lengths)).write(to: ingestedFile, options: .atomic)
+        try ReplaceableFile.write(JSONEncoder().encode(Ingested(counts: counts, lengths: lengths)), to: ingestedFile)
         try? FileManager.default.removeItem(at: checkpointFile)
         unmapTags()
         return counts
@@ -280,17 +285,12 @@ public final class OfflineRoadStoreBuilder {
         try flushTags()
         inWays = true
         guard tagFileLength > 0 else { return }
-        let descriptor = open(tagFile.path, O_RDONLY)
-        guard descriptor >= 0 else { throw BuildError.io(tagFile.path) }
-        defer { close(descriptor) }
-        guard let pointer = mmap(nil, Int(tagFileLength), PROT_READ, MAP_PRIVATE, descriptor, 0), pointer != MAP_FAILED else {
-            throw BuildError.io(tagFile.path)
-        }
-        tagMap = UnsafeRawBufferPointer(start: pointer, count: Int(tagFileLength))
+        guard let map = systemMapReadOnly(tagFile.path, Int(tagFileLength)) else { throw BuildError.io(tagFile.path) }
+        tagMap = map
     }
 
     private func unmapTags() {
-        if let map = tagMap, let base = map.baseAddress { munmap(UnsafeMutableRawPointer(mutating: base), map.count) }
+        if let map = tagMap { systemUnmap(map) }
         tagMap = nil
     }
 
@@ -613,7 +613,7 @@ public final class OfflineRoadStoreBuilder {
     /// buckets back to this point and skip the ways already read.
     private func checkpoint() throws {
         try flushAll()
-        try JSONEncoder().encode(Checkpoint(lastWayID: lastWayID, counts: counts, lengths: lengths)).write(to: checkpointFile, options: .atomic)
+        try ReplaceableFile.write(JSONEncoder().encode(Checkpoint(lastWayID: lastWayID, counts: counts, lengths: lengths)), to: checkpointFile)
     }
 
     // MARK: Packing
@@ -833,13 +833,13 @@ public final class OfflineRoadStoreBuilder {
     }
 
     static func append(_ bytes: [UInt8], to path: String) throws {
-        let descriptor = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        let descriptor = systemOpen(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         guard descriptor >= 0 else { throw BuildError.io(path) }
-        defer { close(descriptor) }
+        defer { systemClose(descriptor) }
         try bytes.withUnsafeBytes { raw in
             var written = 0
             while written < raw.count {
-                let result = write(descriptor, raw.baseAddress! + written, raw.count - written)
+                let result = systemWrite(descriptor, raw.baseAddress! + written, raw.count - written)
                 guard result > 0 else { throw BuildError.io(path) }
                 written += result
             }
@@ -1155,7 +1155,7 @@ enum OfflineRoadBytes {
         var out = [UInt8](repeating: 0, count: capacity)
         let written = raw.withUnsafeBufferPointer { source in
             out.withUnsafeMutableBufferPointer { target in
-                compression_encode_buffer(target.baseAddress!, capacity, source.baseAddress!, raw.count, nil, COMPRESSION_LZ4)
+                BlockCompression.encode(UnsafeRawBufferPointer(source), into: UnsafeMutableRawBufferPointer(target), .lz4)
             }
         }
         guard written > 0 else { throw OfflineRoadStoreBuilder.BuildError.io("LZ4") }
@@ -1164,10 +1164,10 @@ enum OfflineRoadBytes {
     }
 
     static func unlz4(_ data: UnsafeRawBufferPointer, rawSize: Int) throws -> [UInt8] {
-        guard rawSize > 0, rawSize <= 64 << 20, let source = data.baseAddress, data.count > 0 else { throw OfflineRoadStore.Unavailable.io }
+        guard rawSize > 0, rawSize <= 64 << 20, data.baseAddress != nil, data.count > 0 else { throw OfflineRoadStore.Unavailable.io }
         var out = [UInt8](repeating: 0, count: rawSize)
         let written = out.withUnsafeMutableBufferPointer { target in
-            compression_decode_buffer(target.baseAddress!, rawSize, source.assumingMemoryBound(to: UInt8.self), data.count, nil, COMPRESSION_LZ4)
+            BlockCompression.decode(data, into: UnsafeMutableRawBufferPointer(target), .lz4)
         }
         guard written == rawSize else { throw OfflineRoadStore.Unavailable.io }
         return out

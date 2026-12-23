@@ -15,8 +15,13 @@ public enum GeoMath {
         // a hair apart from a release build and see the stored photo-GPS bundle as changed.
         func vector(_ c: GeoCoordinate) -> [Double] {
             var sinLat = 0.0, cosLat = 0.0, sinLon = 0.0, cosLon = 0.0
+            #if canImport(Darwin)
             __sincos(c.latitude * .pi / 180, &sinLat, &cosLat)
             __sincos(c.longitude * .pi / 180, &sinLon, &cosLon)
+            #else
+            sinLat = sin(c.latitude * .pi / 180); cosLat = cos(c.latitude * .pi / 180)
+            sinLon = sin(c.longitude * .pi / 180); cosLon = cos(c.longitude * .pi / 180)
+            #endif
             return [cosLat * cosLon, cosLat * sinLon, sinLat]
         }
         let lhs = vector(a), rhs = vector(b)

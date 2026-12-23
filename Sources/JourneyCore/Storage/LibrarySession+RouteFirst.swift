@@ -1,6 +1,8 @@
 import Foundation
-import CryptoKit
+import Crypto
+#if canImport(os)
 import os
+#endif
 
 /// How the route-first matcher's roads sit among the stored road proposals. A journey's confident route
 /// is cut back into today's movements and each slice is saved as an ordinary `RoadRouteProposal`, so
@@ -205,10 +207,18 @@ final class RouteFirstNetworks {
     private var networks: [UUID: RoadNetwork] = [:], networkOrder: [UUID] = [], heldNodes = 0
     private var merged: [String: RoadNetwork] = [:]
     private var prepared: [String: RouteFirstMatcher.Prepared] = [:], preparedNodes = 0
+    /// The keys of `prepared`, the one used longest ago first: room is made from those, one at a time.
+    private var preparedOrder: [String] = []
     private var unreadable = Set<UUID>()
     /// Time spent reading areas and building their indexes and graphs.
     private(set) var prepareSeconds = 0.0
     private(set) var preparedCount = 0
+    /// How many of those were of a set of areas and mode built before (the held ones were let go of in between).
+    private(set) var preparedAgain = 0
+    private var everPrepared = Set<String>()
+    private(set) var preparedWipes = 0
+    /// How many of the builds took an index and graph built ahead (and how long they waited for it), and how many built it here.
+    private(set) var preparedFromAhead = 0, preparedAheadWait = 0.0, preparedHere = 0, preparedHereSeconds = 0.0
     /// Each area set aside as unreadable, with what was thrown: a journey over it then goes without it,
     /// so a read that failed only this once would change what is matched. Logged and counted for that.
     private(set) var unreadableCauses: [String] = []
@@ -391,6 +401,7 @@ final class RouteFirstNetworks {
             if let graph = networks.removeValue(forKey: dropped) { doomed.append(graph) }
             for entry in prepared where entry.key.contains(dropped.uuidString) {
                 preparedNodes -= entry.value.nodeCount
+                preparedOrder.removeAll { $0 == entry.key }
                 if let gone = prepared.removeValue(forKey: entry.key) { doomed.append(gone) }
             }
             for entry in merged where entry.key.contains(dropped.uuidString) {
@@ -469,14 +480,20 @@ final class RouteFirstNetworks {
     func prepared(_ sources: Source, _ mode: RouteFirstMode, bytes: (NetworkDataset) throws -> Data, verified: (NetworkDataset) -> Bool = { _ in false },
                   loaded: (NetworkDataset, RoadNetwork) -> Void = { _, _ in }) throws -> RouteFirstMatcher.Prepared? {
         let key = preparedKey(sources, mode)
-        if let held = prepared[key] { touch(sources); return held }
+        if let held = prepared[key] {
+            touch(sources)
+            if preparedOrder.last != key { preparedOrder.removeAll { $0 == key }; preparedOrder.append(key) }
+            return held
+        }
         guard sources.allSatisfy({ !unreadable.contains($0.id) }) else { return nil }
         let started = Date()
         defer { prepareSeconds += Date().timeIntervalSince(started) }
         let built: RouteFirstMatcher.Prepared
         // Taken before the area's graph is (taking the graph lets go of what was built ahead from it).
         // One area is built ahead with its parse, or from its graph once parsed (as joined areas are).
+        let aheadAsked = Date()
         let ahead = sources.count == 1 ? preparedAhead(sources[0], mode) ?? joinedAhead(key) : joinedAhead(key)
+        if ahead != nil { preparedFromAhead += 1; preparedAheadWait += Date().timeIntervalSince(aheadAsked) }
         // The parts this call had or got. Not what is still held when it fails: taking a later part of a
         // join may let go of an earlier one to make room, and that one was read all the same.
         var obtained = Set(sources.lazy.filter { self.networks[$0.id] != nil }.map(\.id))
@@ -489,7 +506,9 @@ final class RouteFirstNetworks {
                 built = ahead
             } else {
                 let graph = try network(sources, bytes: bytes, verified: verified, loaded: got)
+                let hereStarted = Date()
                 built = try ahead ?? RouteFirstMatcher.prepare(network: graph, mode: mode)
+                if ahead == nil { preparedHere += 1; preparedHereSeconds += Date().timeIntervalSince(hereStarted) }
             }
         }
         catch is CancellationError { throw CancellationError() }
@@ -507,10 +526,17 @@ final class RouteFirstNetworks {
             return nil
         }
         // Graphs are the heavy part: keep no more than a large area's worth at once.
-        if prepared.count >= 24 || preparedNodes + built.nodeCount > maximumPreparedNodes {
-            var doomed: [Any] = [prepared]; prepared = [:]; preparedNodes = 0; Doomed.free(&doomed)
+        // Room is made from the area sets used longest ago, one at a time: all of them were let go of at once, and
+        // the journeys that came back to one a little later built it again.
+        var doomed: [Any] = []
+        while !preparedOrder.isEmpty, prepared.count >= 24 || preparedNodes + built.nodeCount > maximumPreparedNodes {
+            let oldest = preparedOrder.removeFirst()
+            if let gone = prepared.removeValue(forKey: oldest) { preparedNodes -= gone.nodeCount; doomed.append(gone) }
+            preparedWipes += 1
         }
-        prepared[key] = built; preparedNodes += built.nodeCount; preparedCount += 1
+        Doomed.free(&doomed)
+        if !everPrepared.insert(key).inserted { preparedAgain += 1 }
+        prepared[key] = built; preparedOrder.append(key); preparedNodes += built.nodeCount; preparedCount += 1
         return built
     }
 }
@@ -560,8 +586,14 @@ final class RouteFirstRun {
               loaded: (NetworkDataset, RoadNetwork) -> Void = { _, _ in }) throws {
         let networks = networks, parameters = parameters
         try driver.step(offered: { networks.offered(for: $0, mode: $1) },
-            prepared: { try networks.prepared($0, $1, bytes: bytes, verified: verified, loaded: loaded) },
+            prepared: {
+                let began = DispatchTime.now().uptimeNanoseconds
+                defer { RouteFirstTiming.addPrepared(DispatchTime.now().uptimeNanoseconds - began) }
+                return try networks.prepared($0, $1, bytes: bytes, verified: verified, loaded: loaded)
+            },
             matchedAhead: { journey, source, start in
+                let began = DispatchTime.now().uptimeNanoseconds
+                defer { RouteFirstTiming.addAhead(DispatchTime.now().uptimeNanoseconds - began) }
                 let taken = self.takeAhead(AheadKey(journey: journey.id, mode: journey.mode, roads: source.map(\.id)), start: start)
                 // Under verification a match worked out ahead must be the one the driver would work out itself.
                 if RoutingTuning.verifies, let taken, let roads = networks.held(source, journey.mode),
@@ -941,7 +973,10 @@ extension LibrarySession {
         let newest = try routingSnapshot(tripID: tripID, analysisID: analysis.id).proposals.last {
             $0.isRouteFirst && $0.tripID == tripID && $0.analysisID == analysis.id && $0.analysisSignature == analysis.inputSignature
         }
-        if newest?.requestSignature == run.signature { return .init(id: run.ticket.id, tripID: tripID, isCurrent: true) }
+        // TRAILBACK_ROUTE_FIRST_AGAIN=1 (measuring only): match the journeys again although the saved ones are current.
+        if newest?.requestSignature == run.signature, ProcessInfo.processInfo.environment["TRAILBACK_ROUTE_FIRST_AGAIN"] != "1" {
+            return .init(id: run.ticket.id, tripID: tripID, isCurrent: true)
+        }
         routeFirstRun = run
         _ = roadGraphs.takeNotes()
         releaseHopRoadCaches()
@@ -975,16 +1010,23 @@ extension LibrarySession {
             let deadline = Date().addingTimeInterval(seconds)
             takeRouteFirstRoadsAhead(run)
             while !run.driver.isFinished {
+                let t0 = DispatchTime.now().uptimeNanoseconds
                 parseRouteFirstRoadsAhead(run)
+                let t1 = DispatchTime.now().uptimeNanoseconds
                 run.matchAhead(workers: routingWorkers)
+                let t2 = DispatchTime.now().uptimeNanoseconds
                 try run.step(bytes: { try self.rawNetwork(source: $0) }, verified: { self.bytesAlreadyVerified(RetainedRoadNetworkKey($0)) || self.bytesCheckedAhead($0) },
                              loaded: { self.rememberRoadAccess(source: $0, graph: $1) })
+                RouteFirstTiming.add(parse: t1 - t0, matchAhead: t2 - t1, step: DispatchTime.now().uptimeNanoseconds - t2)
                 if Date() >= deadline { break }
             }
             let progress = run.driver.progress
             guard run.driver.isFinished else { return .init(done: progress.done, total: progress.total, summary: nil) }
             routeFirstMatchesTakenAhead += run.aheadTaken
+            let storeStart = DispatchTime.now().uptimeNanoseconds
             let summary = try storeRouteFirstRoads(run)
+            RouteFirstTiming.report(store: DispatchTime.now().uptimeNanoseconds - storeStart, journeys: progress.total,
+                                    builds: run.networks.preparedCount, ahead: (run.networks.preparedFromAhead, run.networks.preparedAheadWait), here: (run.networks.preparedHere, run.networks.preparedHereSeconds), again: run.networks.preparedAgain, wipes: run.networks.preparedWipes, buildSeconds: run.networks.prepareSeconds)
             run.stopAhead(); routeFirstRun = nil; roadGraphs.retainAreas([])
             ParallelWork.releaseAway(consume run)
             return .init(done: progress.done, total: progress.total, summary: summary)
@@ -1064,7 +1106,7 @@ extension LibrarySession {
         // An area not read above is read and checked by the thread that parses it; its check holds for
         // the driver only while the library stays as it is now (`bytesCheckedAhead`).
         let reader = database.networkBytesReader
-        let stamp = RoutingTuning.keepsReads && !RoutingTuning.verifies ? try? database.cacheStamp(ignoringReadings: true) : nil
+        let stamp = RoutingTuning.keepsReads && !RoutingTuning.verifies ? try? database.networkBytesStamp() : nil
         for journey in window where started < room {
             for mode in [journey.mode] + (journey.alternateMode.map { [$0] } ?? []) where started < room {
                 for source in run.networks.offered(for: journey.travelled(by: mode), mode: mode) {
@@ -1111,10 +1153,10 @@ extension LibrarySession {
 
     /// Whether an area's bytes were read and checked by the thread that parsed it ahead, with the
     /// library as it is now (as `bytesAlreadyVerified` for a check made here).
-    private func bytesCheckedAhead(_ dataset: NetworkDataset) -> Bool {
+    func bytesCheckedAhead(_ dataset: NetworkDataset) -> Bool {
         guard RoutingTuning.keepsReads, !RoutingTuning.verifies,
               let stamp = roadGraphs.checkedStamp(RetainedRoadNetworkKey(dataset)) else { return false }
-        return (try? database.cacheStamp(ignoringReadings: true)) == stamp
+        return (try? database.networkBytesStamp()) == stamp
     }
 
     /// Lets go of a matching that will not be advanced again.
@@ -1403,3 +1445,25 @@ extension LibrarySession {
     }
 }
 
+
+
+/// Where the route-first matching spends its time, printed once at the end when TRAILBACK_SNAPSHOT_TRACE is set (ms).
+enum RouteFirstTiming {
+    private static let on = ProcessInfo.processInfo.environment["TRAILBACK_SNAPSHOT_TRACE"] != nil
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var parse: UInt64 = 0, matchAhead: UInt64 = 0, step: UInt64 = 0, calls = 0
+    nonisolated(unsafe) private static var preparedNs: UInt64 = 0, preparedCalls = 0, aheadNs: UInt64 = 0, aheadCalls = 0, aheadHits = 0
+    static func addPrepared(_ ns: UInt64) { guard on else { return }; lock.lock(); preparedNs += ns; preparedCalls += 1; lock.unlock() }
+    static func addAhead(_ ns: UInt64) { guard on else { return }; lock.lock(); aheadNs += ns; aheadCalls += 1; lock.unlock() }
+    static func add(parse p: UInt64, matchAhead m: UInt64, step s: UInt64) {
+        guard on else { return }
+        lock.lock(); defer { lock.unlock() }
+        parse += p; matchAhead += m; step += s; calls += 1
+    }
+    static func report(store: UInt64, journeys: Int, builds: Int, ahead: (Int, Double), here: (Int, Double), again: Int, wipes: Int, buildSeconds: Double) {
+        guard on else { return }
+        lock.lock(); defer { lock.unlock() }
+        FileHandle.standardError.write(Data("snapshot.journeys \(journeys) journeys, \(calls) steps: parse ahead \(parse / 1_000_000) ms, match ahead \(matchAhead / 1_000_000) ms, driver step \(step / 1_000_000) ms (of which areas prepared \(preparedCalls) times \(preparedNs / 1_000_000) ms, matches taken from ahead \(aheadCalls) asks \(aheadNs / 1_000_000) ms), \(builds) area sets built (\(again) of them built before and let go of, held ones let go of \(wipes) times; \(ahead.0) taken from ahead after waiting \(Int(ahead.1 * 1000)) ms, \(here.0) indexed here in \(Int(here.1 * 1000)) ms) in \(Int(buildSeconds * 1000)) ms, store \(store / 1_000_000) ms\n".utf8))
+        parse = 0; matchAhead = 0; step = 0; calls = 0; preparedNs = 0; preparedCalls = 0; aheadNs = 0; aheadCalls = 0
+    }
+}

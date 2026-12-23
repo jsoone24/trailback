@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import CSQLite
 import Foundation
 
@@ -272,7 +272,7 @@ public enum OfflinePlaceWikidataNames {
     static func contains(_ bytes: [UInt8], _ text: String) -> Bool {
         let needle = Array(text.utf8)
         return bytes.withUnsafeBufferPointer { buffer in
-            needle.withUnsafeBufferPointer { memmem(buffer.baseAddress, buffer.count, $0.baseAddress, $0.count) != nil }
+            needle.withUnsafeBufferPointer { systemContains(buffer, $0) }
         }
     }
 

@@ -10,8 +10,8 @@ extension ArchiveStore {
     /// Where the itinerary and the map stand a photo: the app's estimate when it moved the recorded
     /// position, otherwise the photo's own.
     func shownCoordinate(of moment: TripPhotoMoment) -> GeoCoordinate? {
-        guard moment.locationBasis == .embedded, moment.coordinate != nil, let estimate = photoEstimates[moment.id] else { return moment.coordinate }
-        return estimate
+        // The core's rule (`TimeChangeFollowUps.shownCoordinate`).
+        TimeChangeFollowUps.shownCoordinate(of: moment, estimates: photoEstimates)
     }
 
     func reloadPhotoPlacements() {
@@ -49,58 +49,13 @@ extension ArchiveStore {
             let shared = (try? await session.sharedPhotoPlacements(tripID: tripID)) ?? [:]
             // A newer reload took over while this one read: its placements are the ones shown.
             guard !Task.isCancelled else { return }
-            let (estimates, flown, impossible, flights) = await Task.detached(priority: .utility) { () async -> ([UUID: GeoCoordinate], Set<UUID>, Set<UUID>, [PhotoFixFusion.TicketPhases]) in
+            // Worked out in the core, as every screen places photos alike (TripPhotoPlacements).
+            let placements = await Task.detached(priority: .utility) { () async -> TripPhotoPlacements in
                 let records = Dictionary(library.map { ($0.id, $0.metadata) }, uniquingKeysWith: { first, _ in first })
-                // The readings set aside (below) and the first placements read the same photos and nothing of
-                // each other: both at once.
-                async let setAside = Set(PhotoFixFusion.unplacedPhotos(moments, trusted: trusted) { records[$0] }.map(\.id))
-                let first = held.isEmpty ? PhotoFixFusion.anchoredPlacements(moments, trusted: trusted, modes: flightModes) { records[$0] }
-                    : PhotoFixFusion.anchoredPlacements(moments, trusted: trusted, unreachable: held, modes: flightModes) { records[$0] }
-                var estimates = first.mapValues(\.coordinate)
-                var flown = Set(first.filter(\.value.onFlightPath).keys)
-                // The place of the same image wins; a scene's area only fills a photo nothing else placed.
-                for (id, estimate) in shared {
-                    guard let coordinate = estimate.coordinate, estimate.rule == .sameImage || estimates[id] == nil else { continue }
-                    estimates[id] = coordinate
-                    flown.remove(id)
-                }
-                // Photos taken somewhere the traveller could not have gone and come back from in time.
-                // And every photo of a device such a jump shows was elsewhere, taken far from the traveller's (PhotoFixFusion.unreachable).
-                // A reading set aside is judged where the app places it, as the route's evidence does
-                // (PhotoGPSEvidence); one it cannot place is no witness either. The owner's are kept.
-                let unplaced = await setAside
-                let pinned = trusted.union(moments.filter { $0.locationBasis == .humanAnchor }.map(\.id)).subtracting(held)
-                let located = moments.compactMap { photo -> PhotoFixFusion.Fix? in
-                    guard let time = photo.time, let coordinate = photo.coordinate, !coordinate.isNullIsland, estimates[photo.id] == nil,
-                          !unplaced.contains(photo.id), !held.contains(photo.id) else { return nil }
-                    return .init(id: photo.id, time: time, coordinate: coordinate, camera: records[photo.id]?.camera ?? "")
-                }
-                var away = PhotoFixFusion.unreachable(located, pinned: pinned).subtracting(pinned)
-                // An estimate is not made from one of those (nor from a held photo): the map places it the
-                // same way (RecallTripMapView).
-                if !away.isEmpty {
-                    func overrides(_ id: UUID) -> Bool { shared[id].map { $0.rule == .sameImage && $0.coordinate != nil } ?? false }
-                    var again = PhotoFixFusion.anchoredPlacements(moments, trusted: trusted, unreachable: away.union(held), modes: flightModes, metadata: { records[$0] })
-                    // A recorded position set aside whose estimate cannot be made without those stands
-                    // nowhere, as on the route: not at the place it was set aside from.
-                    let recorded = Set(moments.filter { $0.locationBasis == .embedded && $0.coordinate != nil }.map(\.id))
-                    let lost = Set(first.keys.filter { again[$0] == nil && !overrides($0) && recorded.contains($0) })
-                    if !lost.isEmpty {
-                        away.formUnion(lost)
-                        again = PhotoFixFusion.anchoredPlacements(moments, trusted: trusted, unreachable: away.union(held), modes: flightModes, metadata: { records[$0] })
-                    }
-                    // And a flight such a photo cut in two is one again: its photos taken in the air stand on it.
-                    let flights = again.filter { $0.value.onFlightPath && first[$0.key] == nil }.keys
-                    for id in Set(first.keys).union(flights) where again[id] != first[id] && !overrides(id) {
-                        estimates[id] = again[id]?.coordinate
-                        if again[id]?.onFlightPath == true { flown.insert(id) } else { flown.remove(id) }
-                    }
-                }
-                // The tickets' flights as the photos around them tell them: when each came down, and which photos
-                // were taken before, aboard and after (the itinerary groups them so).
-                let flights = PhotoFixFusion.ticketPhases(moments, unreachable: away.union(held), modes: flightModes) { records[$0] }
-                return (estimates, flown, away, flights)
+                return await TripPhotoPlacements.compute(moments: moments, records: records, trusted: trusted, held: held,
+                                                         shared: shared, modes: flightModes)
             }.value
+            let (estimates, flown, impossible, flights) = (placements.estimates, placements.flown, placements.impossible, placements.ticketFlights)
             guard let self, !Task.isCancelled, self.tripWorkspace?.revision.trip.id == tripID else { return }
             // The map's pins and clusters are kept by counts of these: a change of what they hold draws it again.
             let placementsChanged = self.photoPlacementChoices != choices || self.photoEstimates != estimates || self.impossiblePhotoIDs != impossible
@@ -111,8 +66,7 @@ extension ArchiveStore {
             if self.photoSceneSettings != flightModes.scenes { self.photoSceneSettings = flightModes.scenes }
             if self.signPlacedPhotos != flightModes.namedPlaces { self.signPlacedPhotos = flightModes.namedPlaces }
             // A ticket whose flight the photos tell lands when they say.
-            let landings = Dictionary(flights.map { ($0.ticket, $0.landed) }, uniquingKeysWith: { first, _ in first })
-            let tickets = flightModes.tickets.map { ticket -> FlightTicketLeg in var ticket = ticket; ticket.landing = landings[ticket]; return ticket }
+            let tickets = placements.landed(flightModes.tickets)
             if self.flightTickets != tickets { self.flightTickets = tickets }
             if self.ticketFlights != flights { self.ticketFlights = flights }
             self.impossiblePhotoIDs = impossible

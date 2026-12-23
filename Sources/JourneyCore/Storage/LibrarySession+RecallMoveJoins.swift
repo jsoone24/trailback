@@ -3,7 +3,7 @@ import Foundation
 /// The owner's joins and cuts of a trip's moves (`RecallMoveJoin`): appended, never changed in place.
 extension LibrarySession {
     public func recallMoveJoinHistory(tripID: UUID) throws -> [RecallMoveJoin] {
-        try database.entities(RecallMoveJoin.entityKind, as: RecallMoveJoin.self).filter { $0.tripID == tripID }
+        try database.entities(RecallMoveJoin.entityKind, tripID: tripID, as: RecallMoveJoin.self)
     }
 
     /// The joins and cuts in force on a trip now, oldest first, each over the span its photos give now. A

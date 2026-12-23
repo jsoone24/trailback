@@ -49,6 +49,7 @@ extension LibrarySession {
             !pinnedIDs.contains(proposal.movementID) && proposal.tripID == workspace.revision.trip.id && proposal.analysisID == analysis.id && proposal.analysisSignature == analysis.inputSignature &&
                 !partitions.contains(where: { $0.scope.contains(proposal) })
         }
+        var trace = SnapshotStepTrace("road candidates")
         let groups = Dictionary(grouping: proposals, by: \.movementID)
         let observations = Dictionary(uniqueKeysWithValues: workspace.observations.map { ($0.id, $0) })
         let trackConstraints = try PhotoTrackRouteConstraints(observations:workspace.observations)
@@ -58,9 +59,39 @@ extension LibrarySession {
         // follows the owner's mode below, and the other roads stay until the next computation plans the
         // journeys again. `automaticChoice` off reads the saved roads as they were chosen before there
         // were any slices, for measuring the difference.
+        trace.step("proposals \(proposals.count), partitions, pinned, constraints")
         let slices = automaticChoice ? Self.currentRouteFirstRows(proposals) : [:]
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
+        trace.step("route-first rows")
+        let formatter = ZoneFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: workspace.revision.trip.timeZoneID); formatter.dateFormat = "yyyy-MM-dd"
+        // Texts a candidate carries that only a few values decide, made once each (a localized string costs a lookup, and a day
+        // name a date formatter call, on every candidate of a trip).
+        var dayNames: [Int: String] = [:]
+        func dayText(_ time: Date) -> String {
+            let second = Int(time.timeIntervalSinceReferenceDate.rounded(.down))
+            if let known = dayNames[second], time.timeIntervalSinceReferenceDate == Double(second) { return known }
+            let text = formatter.string(from: time)
+            if time.timeIntervalSinceReferenceDate == Double(second) { dayNames[second] = text }
+            return text
+        }
+        var titles: [String: String] = [:]
+        func candidateTitle(mode: RoadMode, partial: Bool) -> String {
+            let key = "\(mode.rawValue)/\(partial)"
+            if let known = titles[key] { return known }
+            let modeText: String
+            switch mode { case .walking: modeText = String(localized: "도보"); case .cycling: modeText = String(localized: "자전거"); case .driving: modeText = String(localized: "차량") }
+            let text = String(localized: "\(String(describing: modeText)) 길찾기 후보 · \(String(describing: partial ? String(localized: "일부 구간 · ") : ""))검토 전")
+            titles[key] = text
+            return text
+        }
+        var attributions: [String: String] = [:]
+        func attributionText(_ areas: [NetworkDataset]) -> String {
+            let key = areas.map(\.attribution).joined(separator: "\u{1}")
+            if let known = attributions[key] { return known }
+            let text = String(localized: "\(String(describing: areas.map(\.attribution).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: " · "))) · 현재 도로망 기반, 실제 경로·이동 수단 미확인")
+            attributions[key] = text
+            return text
+        }
         var result: [RecallMapLayer] = []
         var restrictedWays: [UUID: [RoadMode: Set<Int64>]] = [:]
         var verifiedTrackSources = Set<UUID>()
@@ -85,7 +116,9 @@ extension LibrarySession {
         // movements side by side and taken in order by the loop below; a check's error is kept and thrown
         // when the loop reaches its movement. Reading the areas stays in the loop, in turn.
         var ahead: [RecallRoadAttempts?]? = nil
+        trace.step("rail lines, formatter")
         if RoutingTuning.workers > 1 { ahead = try ParallelWork.orderedMap(movements) { roadAttempts(for: $0) } }
+        trace.step("road attempts (\(movements.count) movements, \(LazyRoadOptions.decodedFromRows) roads decoded so far)")
         for (index, movement) in movements.enumerated() {
             try Task.checkCancellation()
             let prepared: RecallRoadAttempts?
@@ -232,13 +265,11 @@ extension LibrarySession {
                         continue
                     }
                     for coordinate in option.path.geometry { _ = try GeoCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude) }
-                    let startDay = formatter.string(from: began), endDay = formatter.string(from: last.timestamp.addingTimeInterval(-0.001))
-                    let mode: String
-                    switch proposal.mode { case .walking: mode = String(localized: "도보"); case .cycling: mode = String(localized: "자전거"); case .driving: mode = String(localized: "차량") }
+                    let startDay = dayText(began), endDay = dayText(last.timestamp.addingTimeInterval(-0.001))
                     result.append(RecallMapLayer(id: "candidate:\(proposal.id):\(option.id)", dayKey: startDay == endDay ? startDay : nil,
                         start: began, end: last.timestamp, geometry: option.path.geometry, observationIDs: proposal.points.map(\.id),
-                        kind: .unreviewedHypothesis, title: String(localized: "\(String(describing: mode)) 길찾기 후보 · \(String(describing: proposal.isPartial ? String(localized: "일부 구간 · ") : ""))검토 전"),
-                        attribution: String(localized: "\(String(describing: areas.map(\.attribution).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: " · "))) · 현재 도로망 기반, 실제 경로·이동 수단 미확인"),
+                        kind: .unreviewedHypothesis, title: candidateTitle(mode: proposal.mode, partial: proposal.isPartial),
+                        attribution: attributionText(areas),
                         licenseURL: source.licenseURL,
                         roadProposalID: proposal.id, roadMode: proposal.mode, movementID: proposal.movementID,
                         roadTiming: .init(distanceMeters: option.path.distanceMeters, minimumSeconds: option.path.minimumDurationUnderProfile,
@@ -260,6 +291,7 @@ extension LibrarySession {
             }
             if sawRestricted { onAccessRestricted?(movement.id) }
         }
+        trace.step("candidates drawn (\(result.count))")
         return result
     }
 
@@ -328,7 +360,7 @@ extension LibrarySession {
             // owner's own mode still draws an earlier road.
             if !$0.isRouteFirst, routeFirstFallback == .nothing, slice?.options.isEmpty == true, $0.mode != ownerRoadMode { return false }
             return $0.hasCurrentTiming && (includingOtherModes || $0.matchesMovementMode(acceptedMode)) &&
-                routing.review(for: $0.id) == nil && ($0.options.contains(where: { $0.path.feasibleUnderProfile == true }) ||
+                routing.review(for: $0.id) == nil && ($0.hasFeasibleOption ||
                     ($0.mode == ownerRoadMode && $0.options.contains(where: { $0.path.geometry.count >= 2 })))
         }
             .sorted { a, b in

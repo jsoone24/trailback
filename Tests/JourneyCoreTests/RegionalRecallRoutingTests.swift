@@ -73,6 +73,20 @@ struct RegionalRecallRoutingTests {
         #expect(blocked.assignments.isEmpty && !blocked.missingNetworkMovementIDs.isEmpty)
         #expect(blocked.warnings.count == 1)
     }
+    /// The areas of other trips are not read for a whole trip either: one unreadable there says nothing here.
+    @Test func aWholeTripReadsOnlyTheAreasItsMovesTouch() async throws {
+        let f = try ArchiveFixture(); defer { f.clean() }
+        let (library, workspace, _, network, _) = try await RecallRouteStagePreviewTests().setup(f)
+        let distant = try await source(f, library: library, longitude: 120, title: "Generated other trip")
+        let tripID = workspace.revision.trip.id
+        let before = try await library.prepareRegionalRecallRoadRouting(tripID: tripID)
+        let db = try Database(url: f.library.appendingPathComponent("Archive.sqlite"), create: false)
+        try db.execute("UPDATE evidence_raw SET bytes=? WHERE source_id=?", [.data(Data("Generated corruption".utf8)), .text(distant.id.uuidString)])
+        let plan = try await library.prepareRegionalRecallRoadRouting(tripID: tripID)
+        #expect(plan.warnings.isEmpty && !plan.datasetOrder.contains(distant.id))
+        #expect(!plan.assignments.isEmpty && plan.assignments.map(\.datasetIDs) == before.assignments.map(\.datasetIDs))
+        #expect(plan.assignments.allSatisfy { $0.datasetIDs == [network.id] })
+    }
     @Test func distantDaysSelectTheirOwnSourcesAndLeaveUncoveredRegionUnknownOnReopen() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         let library = try LibrarySession.create(at: f.library, title: "Generated three-region route")

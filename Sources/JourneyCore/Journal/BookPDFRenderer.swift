@@ -1,9 +1,12 @@
 import Foundation
+#if canImport(CoreText)
 import CoreText
 import CoreGraphics
 import ImageIO
+#endif
 
-/// Local print renderer. Coordinates use PDF points; human text flows through CoreText.
+/// Local print renderer. Coordinates use PDF points; pages are drawn through a `BookCanvas`
+/// (Core Graphics and CoreText on the Mac, `PortableBookCanvas` elsewhere).
 final class BookPDFRenderer {
     /// A whole trip with a few dozen photos a day is a normal book. The limits only stop a
     /// runaway export from filling memory; they are not a reason to refuse an ordinary trip.
@@ -20,10 +23,14 @@ final class BookPDFRenderer {
         let originalAsset: BookPhotoAsset?
     }
     private let book: BookSnapshot
+    #if canImport(CoreText)
     private let regular: CGFont
     private let bold: CGFont
-    private let bytes = NSMutableData()
-    private var context: CGContext!
+    #else
+    private let regular: TrueTypeFont
+    private let bold: TrueTypeFont
+    #endif
+    private var canvas: (any BookCanvas)!
     private var page = 0
     private var top: CGFloat = 70
     private let width: CGFloat = 595.28
@@ -47,7 +54,7 @@ final class BookPDFRenderer {
     /// How many photos of the day carry a "사진 N" line, so the printed numbers run without gaps.
     /// A journal photo read and sized for its cell, waiting for the rest of its row.
     private struct Queued {
-        let image: CGImage
+        let image: BookImage
         let size: CGSize
         let label: String
         /// The caption and quality notes printed under the row, with their type size.
@@ -69,11 +76,20 @@ final class BookPDFRenderer {
 
     init(book: BookSnapshot, fontDirectory: URL, photoNames: [UUID: String], includesRetainedPreviews: Bool,
          maps: [UUID: BookMapBackground] = [:], attachment: @escaping (String) -> URL? = { _ in nil }) throws {
+        #if canImport(CoreText)
         func load(_ name: String) throws -> CGFont {
             guard let provider = CGDataProvider(url: fontDirectory.appendingPathComponent("PDF").appendingPathComponent(name + ".ttf") as CFURL),
                   let font = CGFont(provider) else { throw BookExportError.font }
             return font
         }
+        #else
+        func load(_ name: String) throws -> TrueTypeFont {
+            guard let font = try? TrueTypeFont(url: fontDirectory.appendingPathComponent("PDF").appendingPathComponent(name + ".ttf")) else {
+                throw BookExportError.font
+            }
+            return font
+        }
+        #endif
         self.book = book
         self.photoNames = photoNames
         self.includesRetainedPreviews = includesRetainedPreviews
@@ -98,12 +114,13 @@ final class BookPDFRenderer {
     }
 
     func render(photo: (UUID) throws -> Photo) throws -> BookExportResult {
-        guard let consumer = CGDataConsumer(data: bytes as CFMutableData) else { throw BookExportError.limit }
-        var media = CGRect(x: 0, y: 0, width: width, height: height)
-        guard let pdf = CGContext(consumer: consumer, mediaBox: &media, [
-            kCGPDFContextTitle: book.title, kCGPDFContextCreator: "Trailback"
-        ] as CFDictionary) else { throw BookExportError.limit }
-        context = pdf
+        #if canImport(CoreText)
+        guard let pdf = CoreGraphicsBookCanvas(width: width, height: height, title: book.title, regular: regular, bold: bold) else { throw BookExportError.limit }
+        #else
+        let pdf = PortableBookCanvas(width: width, height: height, title: book.title, regular: regular, bold: bold)
+        #endif
+        let target: any BookCanvas = TracingBookCanvas.tracePath.map { TracingBookCanvas(pdf, path: $0) } ?? pdf
+        canvas = target
         do {
             try newPage()
             // The cover is the trip's name and its dates, as on a photo book; what the export could not
@@ -183,13 +200,12 @@ final class BookPDFRenderer {
                 }
                 try dayEnd(chapter)
             }
-            pdf.endPDFPage()
-            pdf.closePDF()
-            guard bytes.length <= Self.byteLimit else { throw BookExportError.limit }
-            let data = bytes as Data
+            target.endPage()
+            let data = target.close()
+            guard data.count <= Self.byteLimit else { throw BookExportError.limit }
             return BookExportResult(data: data, sha256: AIContentDigest.sha256(data), pageCount: page, issues: issues, assets: assets)
         } catch {
-            pdf.endPDFPage(); pdf.closePDF()
+            target.endPage(); _ = target.close()
             throw error
         }
     }
@@ -206,13 +222,23 @@ final class BookPDFRenderer {
         if row.count >= Self.gridColumns { try flushRow() }
         do {
             let loaded = try autoreleasepool { try photo(id) }
+            #if canImport(ImageIO)
             guard let source = CGImageSourceCreateWithData(loaded.data as CFData, nil),
                   let pixels = Self.pixelSize(source) else { throw BookExportError.image }
+            #else
+            guard let source = PhotoImageSource(data: loaded.data), let pixels = Self.pixelSize(source) else { throw BookExportError.image }
+            #endif
             let grid = book.layout != .photobook
             let box = grid ? CGSize(width: gridCell, height: gridCell) : CGSize(width: width - 2 * margin, height: 490)
             let scale = min(box.width / pixels.upright.width, box.height / pixels.upright.height)
             let size = CGSize(width: pixels.upright.width * scale, height: pixels.upright.height * scale)
+            #if canImport(ImageIO)
             let image = try Self.printImage(source, fitting: size)
+            #else
+            // The picture the original was read into a moment ago, still decoded: printed from it directly instead of
+            // decoding the JPEG that was made from it, so the photo is compressed once more rather than twice.
+            let image = try Self.printImage(source, fitting: size, decoded: BookDecodedPhotos.take(id))
+            #endif
             // In the grid the group's heading waits for its row, so `flushRow` keeps the two on one page.
             holdsHeading = grid
             try before()
@@ -232,8 +258,7 @@ final class BookPDFRenderer {
             }
             try newPage()
             let rect = CGRect(x: (width - size.width) / 2, y: height - top - size.height, width: size.width, height: size.height)
-            context.interpolationQuality = .high
-            context.draw(image, in: rect)
+            canvas.draw(image, in: rect)
             placements.append((page, rect))
             let imagePage = page
             top += size.height + 12
@@ -304,37 +329,31 @@ final class BookPDFRenderer {
         row.removeAll()
         let cell = gridCell
         let imageHeight = queued.map(\.size.height).max() ?? 0
-        let labels = queued.map { CTFramesetterCreateWithAttributedString(attributed($0.label, size: 9, strong: false)) }
-        let labelHeight = labels.map { framesetter in
-            ceil(CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(), nil,
-                CGSize(width: cell, height: .greatestFiniteMagnitude), nil).height)
-        }.max() ?? 0
+        let labelStyle = BookTextStyle(size: 9, strong: false, spacing: 4)
+        let labelHeight = queued.map { ceil(canvas.suggestedHeight($0.label, labelStyle, width: cell)) }.max() ?? 0
         let need = imageHeight + 6 + labelHeight
         let title = pendingHeading
         pendingHeading = nil
         let lead = title.map { headingHeight($0.text, size: $0.size) } ?? 0
         // The row's notes start on its page too, unless they are too long for any one page.
         let notes = queued.flatMap(\.notes).reduce(CGFloat(0)) { total, note in
-            total + 10 + ceil(CTFramesetterSuggestFrameSizeWithConstraints(
-                CTFramesetterCreateWithAttributedString(attributed(note.0, size: note.1, strong: false, spacing: note.1 > 11 ? 6 : 4)),
-                CFRange(), nil, CGSize(width: width - 2 * margin, height: .greatestFiniteMagnitude), nil).height)
+            total + 10 + ceil(canvas.suggestedHeight(note.0, BookTextStyle(size: note.1, strong: false, spacing: note.1 > 11 ? 6 : 4),
+                                                     width: width - 2 * margin))
         }
         let kept = lead + (lead + need + 12 + notes <= height - 60 - 56 ? need + 12 + notes : need)
         if top + kept > height - 60 { try newPage() }
         if let title { try text(title.text, size: title.size, strong: true) }
         var overflow: [(String, CGFloat)] = []
-        context.interpolationQuality = .high
         for (index, item) in queued.enumerated() {
             let left = margin + CGFloat(index) * (cell + Self.gridGutter)
             let rect = CGRect(x: left + (cell - item.size.width) / 2, y: height - top - (imageHeight + item.size.height) / 2,
                               width: item.size.width, height: item.size.height)
-            context.draw(item.image, in: rect)
+            canvas.draw(item.image, in: rect)
             placements.append((page, rect))
             let area = CGRect(x: left, y: height - top - need - 2, width: cell, height: labelHeight + 2)
-            let frame = CTFramesetterCreateFrame(labels[index], CFRange(), CGPath(rect: area, transform: nil), nil)
-            if CTFrameGetVisibleStringRange(frame).length == item.label.utf16.count {
-                context.textMatrix = .identity
-                CTFrameDraw(frame, context)
+            let frame = canvas.frame(item.label, labelStyle, from: 0, in: area)
+            if frame.visibleLength == item.label.utf16.count {
+                frame.draw()
             } else {
                 overflow.append((item.label, 10.5))
             }
@@ -348,6 +367,7 @@ final class BookPDFRenderer {
         for (line, size) in overflow + queued.flatMap(\.notes) { try text(line, size: size, spacing: size > 11 ? 6 : 4) }
     }
 
+    #if canImport(ImageIO)
     /// A photo's stored pixel size, and its size once its EXIF orientation is applied.
     static func pixelSize(_ source: CGImageSource) -> (width: Int, height: Int, upright: CGSize)? {
         guard CGImageSourceGetCount(source) > 0,
@@ -374,6 +394,25 @@ final class BookPDFRenderer {
         else { return thumbnail }
         return image
     }
+    #else
+    /// A photo's stored pixel size, and its size once its EXIF orientation is applied.
+    static func pixelSize(_ source: PhotoImageSource) -> (width: Int, height: Int, upright: CGSize)? {
+        guard let properties = source.properties(),
+              let width = (properties[ImageKey.pixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[ImageKey.pixelHeight] as? NSNumber)?.intValue, width > 0, height > 0 else { return nil }
+        let orientation = (properties[ImageKey.orientation] as? NSNumber)?.intValue ?? 1
+        let turned = (5...8).contains(orientation)
+        return (width, height, turned ? CGSize(width: height, height: width) : CGSize(width: width, height: height))
+    }
+
+    /// The photo upright, with no more pixels than `size` needs at 300 dpi, as JPEG at quality 0.85.
+    static func printImage(_ source: PhotoImageSource, fitting size: CGSize, decoded: RasterImage? = nil) throws -> BookImage {
+        let pixels = Int(ceil(max(size.width, size.height) * 300 / 72))
+        guard let thumbnail = decoded.flatMap({ PhotoImageSource.scaledDown($0, maxPixelSize: max(pixels, 1)) }) ?? source.thumbnail(maxPixelSize: max(pixels, 1)),
+              let jpeg = PlatformImageEncoding.jpeg(thumbnail, quality: 0.85) else { throw BookExportError.image }
+        return BookImage(width: thumbnail.width, height: thumbnail.height, jpeg: jpeg)
+    }
+    #endif
 
     /// The end of a day's photos: every photo whose original could not be read gets its row in the export's
     /// check list, in photo order, pointing at the page it would have printed on. The pages say nothing.
@@ -426,19 +465,24 @@ final class BookPDFRenderer {
         return 36
     }
 
-    private func attachmentImage(_ url: URL) -> CGImage? {
+    private func attachmentImage(_ url: URL) -> BookImage? {
+        #if canImport(ImageIO)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 2560] as CFDictionary)
+        #else
+        guard let image = PhotoImageSource(url: url)?.thumbnail(maxPixelSize: 2560),
+              let jpeg = PlatformImageEncoding.jpeg(image, quality: 0.9) else { return nil }
+        return BookImage(width: image.width, height: image.height, jpeg: jpeg)
+        #endif
     }
 
-    private func draw(_ image: CGImage) throws {
+    private func draw(_ image: BookImage) throws {
         let maxHeight: CGFloat = 235
         if top + maxHeight + 20 > height - 55 { try newPage() }
         let scale = min(1, min((width - 2 * margin) / CGFloat(image.width), maxHeight / CGFloat(image.height)))
         let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: margin, y: height - top - size.height, width: size.width, height: size.height))
+        canvas.draw(image, in: CGRect(x: margin, y: height - top - size.height, width: size.width, height: size.height))
         top += size.height + 12
     }
 
@@ -455,40 +499,21 @@ final class BookPDFRenderer {
 
     /// The height `text` takes for a heading, its gap after included.
     private func headingHeight(_ title: String, size: CGFloat) -> CGFloat {
-        let framesetter = CTFramesetterCreateWithAttributedString(attributed(title, size: size, strong: true))
-        return ceil(CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(), nil,
-            CGSize(width: width - margin * 2, height: .greatestFiniteMagnitude), nil).height) + 10
+        ceil(canvas.suggestedHeight(title, BookTextStyle(size: size, strong: true, spacing: 4), width: width - margin * 2)) + 10
     }
 
     private func newPage() throws {
         try Task.checkCancellation()
-        guard page < Self.pageLimit, bytes.length <= Self.byteLimit else { throw BookExportError.limit }
-        if page > 0 { context.endPDFPage() }
+        guard page < Self.pageLimit, canvas.byteCount <= Self.byteLimit else { throw BookExportError.limit }
+        if page > 0 { canvas.endPage() }
         page += 1
-        context.beginPDFPage(nil)
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        canvas.beginPage()
+        canvas.fill(CGRect(x: 0, y: 0, width: width, height: height), .gray(1, alpha: 1))
         top = 56
         // The cover carries no footer; every other page its day and its number.
         guard page > 1 else { return }
-        let footer = attributed(runningTitle.isEmpty ? "\(page)" : "\(runningTitle)   \(page)", size: 9, strong: false)
-        let line = CTLineCreateWithAttributedString(footer)
-        context.textMatrix = .identity; context.textPosition = CGPoint(x: margin, y: 28)
-        CTLineDraw(line, context)
-    }
-
-    private func attributed(_ value: String, size: CGFloat, strong: Bool, spacing: CGFloat = 4) -> NSAttributedString {
-        let font = CTFontCreateWithGraphicsFont(strong ? bold : regular, size, nil, nil)
-        var gap = spacing
-        let style = withUnsafePointer(to: &gap) {
-            var setting = CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: $0)
-            return CTParagraphStyleCreate(&setting, 1)
-        }
-        return NSAttributedString(string: value, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.1, alpha: 1),
-            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style
-        ])
+        _ = canvas.drawLine(runningTitle.isEmpty ? "\(page)" : "\(runningTitle)   \(page)",
+                            BookTextStyle(size: 9, strong: false, spacing: 4), at: CGPoint(x: margin, y: 28))
     }
 
     private func text(_ value: String, size: CGFloat, strong: Bool = false, spacing: CGFloat = 4) throws {
@@ -496,25 +521,19 @@ final class BookPDFRenderer {
         guard value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) || "\n\r\t".unicodeScalars.contains($0) }) else {
             throw BookExportError.invalid(String(localized: "기록에 출력할 수 없는 제어 문자가 있습니다. 기록 편집에서 확인하세요."))
         }
-        let string = attributed(value, size: size, strong: strong, spacing: spacing)
-        let framesetter = CTFramesetterCreateWithAttributedString(string)
+        let style = BookTextStyle(size: size, strong: strong, spacing: spacing)
+        let length = value.utf16.count
         var offset = 0
-        while offset < string.length {
+        while offset < length {
             try Task.checkCancellation()
             let available = height - 60 - top
             if available < size * 3 { try newPage(); continue }
-            let path = CGPath(rect: CGRect(x: margin, y: 60, width: width - margin * 2, height: available), transform: nil)
-            let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: offset, length: 0), path, nil)
-            let visible = CTFrameGetVisibleStringRange(frame)
-            guard visible.length > 0 else { throw BookExportError.limit }
-            context.textMatrix = .identity
-            CTFrameDraw(frame, context)
-            var fit = CFRange()
-            let used = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, visible, nil,
-                CGSize(width: width - margin * 2, height: .greatestFiniteMagnitude), &fit)
-            top += ceil(used.height) + 10
-            offset += visible.length
-            if offset < string.length { try newPage() }
+            let frame = canvas.frame(value, style, from: offset, in: CGRect(x: margin, y: 60, width: width - margin * 2, height: available))
+            guard frame.visibleLength > 0 else { throw BookExportError.limit }
+            frame.draw()
+            top += ceil(frame.usedHeight) + 10
+            offset += frame.visibleLength
+            if offset < length { try newPage() }
         }
     }
 
@@ -594,78 +613,73 @@ final class BookPDFRenderer {
         if let title { try text(title, size: 13, strong: true) }
         let figureHeight = (width - 2 * margin) / CGFloat(BookMapFrame.aspect)
         let rect = CGRect(x: margin, y: height - top - figureHeight, width: width - 2 * margin, height: figureHeight)
-        let background = maps[plan.id].flatMap { item -> (CGImage, BookMapFrame)? in
+        let background = maps[plan.id].flatMap { item -> (BookImage, BookMapFrame)? in
+            #if canImport(ImageIO)
             guard let source = CGImageSourceCreateWithData(item.image as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil), item.frame.width > 0, item.frame.height > 0 else { return nil }
             return (image, item.frame)
+            #else
+            guard item.frame.width > 0, item.frame.height > 0, let source = PhotoImageSource(data: item.image),
+                  let size = Self.pixelSize(source) else { return nil }
+            if source.typeIdentifier == ImageTypeID.jpeg { return (BookImage(width: size.width, height: size.height, jpeg: item.image), item.frame) }
+            guard let image = source.image(), let jpeg = PlatformImageEncoding.jpeg(image, quality: 0.9) else { return nil }
+            return (BookImage(width: image.width, height: image.height, jpeg: jpeg), item.frame)
+            #endif
         }
         let frame = background?.1 ?? plan.frame
         func point(_ coordinate: GeoCoordinate) -> CGPoint {
             let position = frame.position(coordinate)
             return CGPoint(x: rect.minX + CGFloat(position.x) * rect.width, y: rect.maxY - CGFloat(position.y) * rect.height)
         }
-        context.saveGState()
-        context.clip(to: rect)
+        canvas.saveState()
+        canvas.clip(to: rect)
         if let background {
-            context.interpolationQuality = .high
-            context.draw(background.0, in: rect)
+            canvas.draw(background.0, in: rect)
         } else {
-            context.setFillColor(CGColor(gray: 0.97, alpha: 1)); context.fill(rect)
+            canvas.fill(rect, .gray(0.97, alpha: 1))
         }
-        context.setLineCap(.round); context.setLineJoin(.round)
+        canvas.setLineCap(round: true); canvas.setLineJoin(round: true)
         // A thin light edge keeps a line readable over the map's own roads and water.
         for halo in [true, false] {
             for line in plan.lines where line.points.count > 1 && !(halo && background == nil) {
                 try Task.checkCancellation()
-                context.beginPath(); context.move(to: point(line.points[0]))
-                for coordinate in line.points.dropFirst() { context.addLine(to: point(coordinate)) }
-                context.setStrokeColor(halo ? CGColor(gray: 1, alpha: 0.75) : BookMapPlan.cgColor(line.stroke, day: line.day))
-                context.setLineWidth(line.stroke.width + (halo ? 1.4 : 0))
-                context.setLineDash(phase: 0, lengths: line.stroke.dash)
-                context.strokePath()
+                canvas.stroke(line.points.map(point), ink: halo ? .gray(1, alpha: 0.75) : BookMapPlan.ink(line.stroke, day: line.day),
+                              width: line.stroke.width + (halo ? 1.4 : 0), dash: line.stroke.dash)
             }
         }
-        context.setLineDash(phase: 0, lengths: [])
         // Every rim first, so a crowd of photos in one place stays a crowd of coloured dots.
-        context.setFillColor(CGColor(gray: 1, alpha: 0.9))
-        for dot in plan.dots { let center = point(dot.coordinate); context.fillEllipse(in: CGRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6)) }
+        for dot in plan.dots { let center = point(dot.coordinate); canvas.fillEllipse(in: CGRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6), .gray(1, alpha: 0.9)) }
         for dot in plan.dots {
             let center = point(dot.coordinate)
-            context.setFillColor(BookMapPlan.cgColor(.confirmed, day: dot.day))
-            context.fillEllipse(in: CGRect(x: center.x - 2.1, y: center.y - 2.1, width: 4.2, height: 4.2))
+            canvas.fillEllipse(in: CGRect(x: center.x - 2.1, y: center.y - 2.1, width: 4.2, height: 4.2), BookMapPlan.ink(.confirmed, day: dot.day))
         }
-        context.restoreGState()
-        context.setStrokeColor(CGColor(gray: 0.75, alpha: 1)); context.setLineWidth(0.5); context.stroke(rect)
+        canvas.restoreState()
+        canvas.stroke(rect, ink: .gray(0.75, alpha: 1), width: 0.5)
         top += figureHeight + 14
         // The one legend: the three line styles and the photo dot.
         var x = margin
         let baseline = height - top
         for item in BookMapPlan.legend {
-            context.beginPath(); context.move(to: CGPoint(x: x, y: baseline + 3)); context.addLine(to: CGPoint(x: x + 26, y: baseline + 3))
-            context.setStrokeColor(BookMapPlan.cgColor(item.stroke, day: nil))
-            context.setLineWidth(item.stroke.width); context.setLineDash(phase: 0, lengths: item.stroke.dash); context.setLineCap(.round)
-            context.strokePath()
+            canvas.setLineCap(round: true)
+            canvas.stroke([CGPoint(x: x, y: baseline + 3), CGPoint(x: x + 26, y: baseline + 3)], ink: BookMapPlan.ink(item.stroke, day: nil),
+                          width: item.stroke.width, dash: item.stroke.dash)
             x += 31 + label(item.title, at: CGPoint(x: x + 31, y: baseline)) + 16
         }
-        context.setLineDash(phase: 0, lengths: [])
-        context.setFillColor(CGColor(gray: 0.4, alpha: 1)); context.fillEllipse(in: CGRect(x: x, y: baseline + 0.9, width: 4.2, height: 4.2))
+        canvas.fillEllipse(in: CGRect(x: x, y: baseline + 0.9, width: 4.2, height: 4.2), .gray(0.4, alpha: 1))
         _ = label(String(localized: "사진"), at: CGPoint(x: x + 9, y: baseline))
         top += 8
-        let credits = plan.credits(hasBackground: background != nil)
+        let credits = plan.credits(background: background == nil ? nil : maps[plan.id]?.credit)
         try text([background == nil ? BookMapPlan.fallbackNote : "", credits].filter { !$0.isEmpty }.joined(separator: "\n"), size: 9)
     }
 
     /// One short line of small text at a point; returns its width.
     private func label(_ value: String, at origin: CGPoint) -> CGFloat {
-        let line = CTLineCreateWithAttributedString(attributed(value, size: 9, strong: false))
-        context.textMatrix = .identity; context.textPosition = origin
-        CTLineDraw(line, context)
-        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        canvas.drawLine(value, BookTextStyle(size: 9, strong: false, spacing: 4), at: origin)
     }
 
     /// The time of day where it was taken: the chapter already names the date.
     private func clockTime(_ date: Date, zone: String) -> String {
-        let formatter = DateFormatter()
+        let formatter = ZoneFormatter()
         formatter.locale = AppLanguage.locale; formatter.timeZone = TimeZone(identifier: zone)
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(zlib)
 import zlib
+#endif
 
 /// Keep the supplied bytes for identity and export. Only the parser needs XML.
 enum OSMFileContents {
@@ -21,6 +23,17 @@ enum OSMFileContents {
     private static var sizeError: LibraryError { .temporal(String(localized: "압축 전후 모두 64MiB 이하인 OSM 파일을 선택하세요.")) }
     private static var formatError: LibraryError { .temporal(String(localized: "gzip 지도 파일이 불완전하거나 형식을 읽을 수 없습니다. OSM 파일 하나가 압축된 자료를 선택하세요.")) }
 
+    #if !canImport(zlib)
+    private static func inflateMember(_ data: Data, limit: Int, peek: Bool) throws -> Data {
+        do {
+            return try GzipInflater.member(data, limit: limit, peek: peek)
+        } catch GzipInflater.Failure.size {
+            throw sizeError
+        } catch GzipInflater.Failure.format {
+            throw formatError
+        }
+    }
+    #else
     private static func inflateMember(_ data: Data, limit: Int, peek: Bool) throws -> Data {
         var stream = z_stream()
         guard inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw formatError }
@@ -52,4 +65,5 @@ enum OSMFileContents {
         }
         return result
     }
+    #endif
 }

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(PDFKit)
 import PDFKit
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -80,6 +82,7 @@ struct TripExchangeTests {
     /// A library from before the iPhone companion was removed can still hold its session records and
     /// a journal memo copied from one. It opens and shows the trip, the old rows stay where they are and
     /// never travel with a trip, and the memo keeps where it came from.
+#if canImport(PDFKit)
     @Test func aLibraryWithOldCompanionRecordsStillOpensAndKeepsThemOutOfASentTrip() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         let h = PhotoGPSEvidenceTests()
@@ -111,6 +114,7 @@ struct TripExchangeTests {
             #expect(!text.contains(session.uuidString) && !text.contains(event.uuidString))
         }
     }
+#endif
 
     /// Old companion rows, in the shape the removed receiver stored them (a session with its frozen plan,
     /// a location event and a memo event), sit beside an imported track. The reopened library still draws

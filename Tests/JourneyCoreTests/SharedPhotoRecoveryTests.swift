@@ -1,8 +1,14 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import Testing
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import JourneyCore
 
 /// Photos received from someone else after a trip: no capture time (or the moment they were sent),
@@ -505,7 +511,7 @@ struct SharedPhotoFeatureStoreTests {
 
     /// Thumbnails worked on several at once give the features, hashes, missing photos and cache that
     /// working on them one at a time gives.
-    @Test func featuresComputedTogetherMatchFeaturesComputedInTurn() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func featuresComputedTogetherMatchFeaturesComputedInTurn() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("JourneyFeatures-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
         var urls: [UUID: URL] = [:], ids: [UUID] = []
@@ -607,7 +613,7 @@ struct SharedPhotoLibraryTests {
     let tripStart = Date(timeIntervalSince1970: 1_781_362_800)
     func kst(_ hours: Double) -> Date { tripStart.addingTimeInterval(hours * 3600) }
 
-    @Test func aReceivedCopyIsPlacedAtTheMomentOfTheTravellersPhoto() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func aReceivedCopyIsPlacedAtTheMomentOfTheTravellersPhoto() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         let hours = ["09", "12", "15", "18"]
         for (n, hour) in hours.enumerated() {
@@ -686,7 +692,7 @@ struct SharedPhotoLibraryTests {
         #expect(try await session.tripWorkspace(tripID: trip.trip.id).photos.first { $0.id == copy }?.time == kst(15))
     }
 
-    @Test func aReceivedOriginalWithItsTimeButNoPlaceTakesTheAreaOfTheTravellersPhoto() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func aReceivedOriginalWithItsTimeButNoPlaceTakesTheAreaOfTheTravellersPhoto() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         for (n, hour) in ["09", "12", "15", "18"].enumerated() {
             try Self.writePhoto(f.source.appendingPathComponent("own-\(n).jpg"), seed: n + 1, width: 1200, height: 800, quality: 0.9,
@@ -712,7 +718,7 @@ struct SharedPhotoLibraryTests {
         #expect(try await session.sharedPhotoPlacements(tripID: trip.trip.id)[received]?.coordinate == expected)
     }
 
-    @Test func nothingIsEstimatedUntilEveryPhotoItCouldMatchHasItsFeature() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func nothingIsEstimatedUntilEveryPhotoItCouldMatchHasItsFeature() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         for (n, hour) in ["09", "12", "15", "18"].enumerated() {
             try Self.writePhoto(f.source.appendingPathComponent("own-\(n).jpg"), seed: n + 1, width: 1200, height: 800, quality: 0.9,
@@ -747,7 +753,7 @@ struct SharedPhotoLibraryTests {
         var value: Int { lock.lock(); defer { lock.unlock() }; return count }
     }
 
-    @Test func aPhotoTakenOutOfTheTripIsNotBroughtBack() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func aPhotoTakenOutOfTheTripIsNotBroughtBack() async throws {
         let f = try ArchiveFixture(); defer { f.clean() }
         for (n, hour) in ["09", "12", "15", "18"].enumerated() {
             try Self.writePhoto(f.source.appendingPathComponent("own-\(n).jpg"), seed: n + 1, width: 1200, height: 800, quality: 0.9,

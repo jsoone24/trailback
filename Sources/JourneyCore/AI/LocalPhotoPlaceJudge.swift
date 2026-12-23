@@ -1,4 +1,10 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if os(Windows) && canImport(CVolumeID)
+import CVolumeID
+#endif
 
 /// The local vision model on this Mac, through Ollama on 127.0.0.1 only: which model, and one closed
 /// question to it (`LocalAIAsk.choose` builds every question the app asks). The request never leaves
@@ -64,16 +70,47 @@ public enum LocalPhotoPlaceJudge {
     /// The model photo reading will use now. Throws `.noVisionModel` when neither the owner's pick nor
     /// gemma4:12b is installed, and `.unavailable` when Ollama is not running on this Mac.
     public static func visionModel() async throws -> String {
-        let session = localSession()
-        defer { session.finishTasksAndInvalidate() }
-        return try await visionModel(session)
+        #if os(Windows) && canImport(CVolumeID)
+        // Windows tries a refused connection again and again: with no Ollama running every look took the whole `askSeconds`.
+        // A program that listens on this computer is connected to at once, however busy it is.
+        let port = UInt16(endpoint.port ?? 11434)
+        if await Task.detached(operation: { cvolumeid_loopback_listening(port, 1_000) }).value == 0 { throw JudgeError.unavailable }
+        #endif
+        return try await within(Self.askSeconds) {
+            let session = localSession()
+            defer { session.finishTasksAndInvalidate() }
+            return try await visionModel(session)
+        }
+    }
+
+    /// How long a look at this computer's Ollama may take before it counts as not running. A refused connection
+    /// answers at once on a Mac, but some systems retry it for minutes, and nothing else waits that long.
+    static let askSeconds = 15.0
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock(); private var used = false
+        func first() -> Bool { lock.lock(); defer { lock.unlock() }; if used { return false }; used = true; return true }
+    }
+    private static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            let once = Once()
+            let task = Task {
+                do { let value = try await work(); if once.first() { continuation.resume(returning: value) } }
+                catch { if once.first() { continuation.resume(throwing: error) } }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                if once.first() { task.cancel(); continuation.resume(throwing: JudgeError.unavailable) }
+            }
+        }
     }
 
     /// Image-reading models installed in this Mac's Ollama, for the Settings picker.
     public static func installedVisionModels() async throws -> [String] {
-        let session = localSession()
-        defer { session.finishTasksAndInvalidate() }
-        return try await installedVisionModels(session)
+        try await within(Self.askSeconds) {
+            let session = localSession()
+            defer { session.finishTasksAndInvalidate() }
+            return try await installedVisionModels(session)
+        }
     }
 
     private static func visionModel(_ session: URLSession) async throws -> String {

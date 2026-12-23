@@ -1,7 +1,9 @@
 import Foundation
+#if canImport(MapKit)
 import ImageIO
 import MapKit
 import UniformTypeIdentifiers
+#endif
 
 /// Makes the map pictures of a book off the main thread, a few at a time, and keeps them for as
 /// long as the book is being edited: making the preview again (or saving after it) asks Apple Maps
@@ -67,25 +69,6 @@ public actor BookMapSnapshots {
         while order.count > limit { cache[order.removeFirst()] = nil }
     }
 
-    /// One picture from MapKit: a flat, light standard map without points of interest. Nil when
-    /// MapKit cannot draw it (offline), when it takes longer than `timeout`, or when cancelled.
-    public static func snapshot(_ frame: BookMapFrame) async -> BookMapBackground? {
-        await snapshot(frame, timeout: 25)
-    }
-
-    static func snapshot(_ frame: BookMapFrame, timeout: TimeInterval) async -> BookMapBackground? {
-        let tiles = tiles(of: frame)
-        guard tiles.count > 1 else { return await picture(frame, size: pictureSize, timeout: timeout) }
-        var parts: [BookMapBackground] = []
-        for tile in tiles {
-            // Each part is as sharp as a single picture of its share of the figure.
-            let size = CGSize(width: (pictureSize.width * tile.width / frame.width).rounded(), height: (pictureSize.height * tile.height / frame.height).rounded())
-            guard let part = await picture(tile, size: size, timeout: timeout) else { return nil }
-            parts.append(part)
-        }
-        return joined(parts, asked: frame)
-    }
-
     /// The pictures a frame is asked for in: itself, or a grid of equal parts (west to east, north
     /// to south) when it is wider or taller than one picture can show. Each part is asked a little
     /// larger than its share, because MapKit may show slightly less or shift a picture; the overlap
@@ -104,6 +87,26 @@ public actor BookMapSnapshots {
                 return BookMapFrame(x: x - floor(x), y: top, width: wide * (1 + 2 * extra), height: bottom - top)
             }
         }
+    }
+
+#if canImport(MapKit)
+    /// One picture from MapKit: a flat, light standard map without points of interest. Nil when
+    /// MapKit cannot draw it (offline), when it takes longer than `timeout`, or when cancelled.
+    public static func snapshot(_ frame: BookMapFrame) async -> BookMapBackground? {
+        await snapshot(frame, timeout: 25)
+    }
+
+    static func snapshot(_ frame: BookMapFrame, timeout: TimeInterval) async -> BookMapBackground? {
+        let tiles = tiles(of: frame)
+        guard tiles.count > 1 else { return await picture(frame, size: pictureSize, timeout: timeout) }
+        var parts: [BookMapBackground] = []
+        for tile in tiles {
+            // Each part is as sharp as a single picture of its share of the figure.
+            let size = CGSize(width: (pictureSize.width * tile.width / frame.width).rounded(), height: (pictureSize.height * tile.height / frame.height).rounded())
+            guard let part = await picture(tile, size: size, timeout: timeout) else { return nil }
+            parts.append(part)
+        }
+        return joined(parts, asked: frame)
     }
 
     /// One picture of the asked area from the parts made for it, each drawn where its own area falls.
@@ -213,4 +216,9 @@ public actor BookMapSnapshots {
         CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         return CGImageDestinationFinalize(target) ? data as Data : nil
     }
+#else
+    /// No map pictures are drawn here yet (MapKit is Apple's), so every map prints as the schematic
+    /// with its note, as it does on a Mac that is offline. A tile renderer can be given as `source`.
+    public static func snapshot(_ frame: BookMapFrame) async -> BookMapBackground? { nil }
+#endif
 }

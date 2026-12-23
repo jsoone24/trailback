@@ -1,0 +1,13 @@
+[Desktop Entry]
+Categories={{categories}}
+Comment={{comment}}
+Comment[ko]=다녀온 여행의 사진을 지도·날짜·기록으로 돌아봅니다
+Exec={{exec}}{{exec_arg}}
+Icon={{icon}}
+Name={{name}}
+Terminal=false
+Type=Application
+StartupWMClass=trailback
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

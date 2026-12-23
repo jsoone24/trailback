@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 /// Conservative sample clustering. No transport-network geometry is manufactured here.
 public enum TripAnalyzer {
@@ -65,6 +65,12 @@ public enum TripAnalyzer {
     private static let stayRadius = 100.0
     private static let minimumStay = 300.0
 
+    /// Ordered by the id's text, which is what the signature has always hashed. The text is made once per element
+    /// (a sort that asks for it at every comparison makes it some twenty times per element on a big trip).
+    private static func byKey<T>(_ values: [T], _ id: (T) -> UUID) -> [T] {
+        values.map { (id($0).uuidString, $0) }.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
     static func signature(revision: TripRevision, points: [TrackObservation], photos: [TripPhotoMoment], intervals: [SemanticInterval] = [], shutterPairs: [ReviewedShutterPair] = [], coincident: [CoincidentPhotoWaypoint]? = nil) throws -> String {
         struct Input: Encodable {
             let algorithm: String
@@ -75,10 +81,48 @@ public enum TripAnalyzer {
             let coincident: [CoincidentPhotoWaypoint]?
             let shutterPairs: [ReviewedShutterPair]?
         }
+        // Encodes on several threads (40 runs on Windows without a crash); TRAILBACK_PARALLEL_SIGNATURE=0 turns it off.
+        if RoutingTuning.workers > 1, points.count + photos.count > 3_000, ProcessInfo.processInfo.environment["TRAILBACK_PARALLEL_SIGNATURE"] != "0" {
+            return try parallelSignature(revision: revision, points: points, photos: photos, intervals: intervals, shutterPairs: shutterPairs, coincident: coincident)
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let input = Input(algorithm: analysisAlgorithm(points,photos:photos), revision: revision, points: points.sorted { $0.id.uuidString < $1.id.uuidString }, photos: photos.sorted { $0.photoID.uuidString < $1.photoID.uuidString }, intervals: intervals.sorted { $0.id.uuidString < $1.id.uuidString }, coincident: coincident, shutterPairs: shutterPairs.isEmpty ? nil : shutterPairs)
+        let input = Input(algorithm: analysisAlgorithm(points,photos:photos), revision: revision, points: byKey(points) { $0.id }, photos: byKey(photos) { $0.photoID }, intervals: byKey(intervals) { $0.id }, coincident: coincident, shutterPairs: shutterPairs.isEmpty ? nil : shutterPairs)
         return SHA256.hash(data: try encoder.encode(input)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// `signature` with the long lists encoded on several threads: the object is written key by key in the order `.sortedKeys` gives
+    /// (algorithm, coincident, intervals, photos, points, revision, shutterPairs), each list in pieces whose elements are joined
+    /// by commas, which is the very text one encoder writes. The same digest.
+    static func parallelSignature(revision: TripRevision, points: [TrackObservation], photos: [TripPhotoMoment], intervals: [SemanticInterval] = [],
+                                  shutterPairs: [ReviewedShutterPair] = [], coincident: [CoincidentPhotoWaypoint]? = nil,
+                                  width: Int = RoutingTuning.workers, pieceSize: Int = 1_500) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func list<T: Encodable>(_ values: [T]) throws -> Data {
+            guard values.count > pieceSize, width > 1 else { return try encoder.encode(values) }
+            let pieces = stride(from: 0, to: values.count, by: pieceSize).map { Array(values[$0..<min($0 + pieceSize, values.count)]) }
+            let encoded = try ParallelWork.orderedMap(pieces, width: width, observesTask: false) { try encoder.encode($0) }
+            var out = Data([UInt8(ascii: "[")])
+            for (index, piece) in encoded.enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                out.append(piece.dropFirst().dropLast())
+            }
+            out.append(UInt8(ascii: "]"))
+            return out
+        }
+        let sortedPoints = byKey(points) { $0.id }, sortedPhotos = byKey(photos) { $0.photoID }, sortedIntervals = byKey(intervals) { $0.id }
+        let algorithm = analysisAlgorithm(points, photos: photos)
+        var out = Data("{\"algorithm\":".utf8)
+        out.append(try encoder.encode(algorithm))
+        if let coincident { out.append(Data(",\"coincident\":".utf8)); out.append(try list(coincident)) }
+        out.append(Data(",\"intervals\":".utf8)); out.append(try list(sortedIntervals))
+        out.append(Data(",\"photos\":".utf8)); out.append(try list(sortedPhotos))
+        out.append(Data(",\"points\":".utf8)); out.append(try list(sortedPoints))
+        out.append(Data(",\"revision\":".utf8)); out.append(try encoder.encode(revision))
+        if !shutterPairs.isEmpty { out.append(Data(",\"shutterPairs\":".utf8)); out.append(try list(shutterPairs)) }
+        out.append(UInt8(ascii: "}"))
+        return SHA256.hash(data: out).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Below this many positions a trip is analysed on the calling thread alone: handing its sources

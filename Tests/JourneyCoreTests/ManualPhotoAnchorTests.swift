@@ -1,9 +1,12 @@
 import Foundation
 import Testing
+#if canImport(PDFKit)
 import PDFKit
+#endif
 @testable import JourneyCore
 
 struct ManualPhotoAnchorTests {
+#if canImport(PDFKit)
     @Test func rememberedPlaceWorksWithoutGPSAndNeverBecomesTrackEvidence() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let original = try fixture.photo("Camera.jpg", includeGPS: false)
@@ -53,6 +56,7 @@ struct ManualPhotoAnchorTests {
         #expect(PDFDocument(data: pdf.data)?.string?.contains("직접 연결 & ©") == true)
         #expect(PDFDocument(data: pdf.data)?.string?.contains("확정 아님") == false)
     }
+#endif
 
     @Test func sidecarKeepsOriginalGPSSeparateFromReviewedWorkingCoordinate() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }

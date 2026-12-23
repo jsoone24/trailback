@@ -36,6 +36,15 @@ public struct RoadNetwork: Codable, Sendable {
 }
 
 extension RoadNetwork {
+    /// This network with its railways alone, its ways in their order: a ride is routed on it as on the whole one
+    /// (`TransportNetworkRouter.topology` takes railways only, without restrictions).
+    func railwaysOnly() -> RoadNetwork {
+        let rails = ways.filter { $0.tags["railway"] != nil }
+        var kept: [Int64: NetworkNode] = [:]
+        for way in rails { for id in way.nodeIDs where kept[id] == nil { kept[id] = nodes[id] } }
+        return RoadNetwork(nodes: kept, ways: rails, restrictions: [], warnings: warnings)
+    }
+
     /// The railways of several stored areas as one network: OSM ids are shared, so the lines join where
     /// the areas overlap. Roads are left out; a ride across many areas needs only the rails.
     static func railways(joining parts: [RoadNetwork]) -> RoadNetwork {

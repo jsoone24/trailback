@@ -1,7 +1,14 @@
+#if canImport(PDFKit) && canImport(CoreText)
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(CoreText)
 import CoreText
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -95,3 +102,5 @@ struct NativeOCRConcurrencyTests {
         #expect(await other.value < allDone || allDone < 0.5)
     }
 }
+
+#endif

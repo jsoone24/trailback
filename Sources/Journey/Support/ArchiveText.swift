@@ -2,20 +2,16 @@ import Foundation
 import JourneyCore
 
 enum ArchiveText {
-    /// "사진 1,234장".
-    static func photoCount(_ count: Int) -> String { AppLanguage.photos(TripStatistics.grouped(count), prefixed: true) }
-    /// The photo browser's count line: photos as shown, RAW+JPEG once. The linked files are counted
-    /// behind the line.
-    static func browseSummary(photos: Int, files: Int) -> (line: String, help: String) {
-        (photoCount(photos), String(localized: "연결된 파일 \(String(describing: TripStatistics.grouped(files)))개 · 원본은 원래 폴더에 그대로 둡니다"))
-    }
+    /// "사진 1,234장" (`PhotoBrowsing.photoCount`).
+    static func photoCount(_ count: Int) -> String { PhotoBrowsing.photoCount(count) }
+    /// The photo browser's count line (`PhotoBrowsing.summary`).
+    static func browseSummary(photos: Int, files: Int) -> (line: String, help: String) { PhotoBrowsing.summary(photos: photos, files: files) }
     /// The photo search field's prompt; the reviewed descriptions only when the library has some.
     static func photoSearchPrompt(hasReviewedDescriptions: Bool) -> String {
         hasReviewedDescriptions ? String(localized: "파일 이름·카메라·사진 속 장소·검토한 설명 검색") : String(localized: "파일 이름·카메라·사진 속 장소 검색")
     }
-    static func importSummary(_ report: ImportReport) -> String {
-        String(localized: "추가 \(String(describing: report.imported)) · 유지 \(String(describing: report.unchanged)) · 보류 \(String(describing: report.deferred)) · 변경 \(String(describing: report.changed)) · 실패 \(String(describing: report.failed)) · 미지원 \(String(describing: report.unsupported))")
-    }
+    /// The core's words (`PhotoImportText.summary`).
+    static func importSummary(_ report: ImportReport) -> String { PhotoImportText.summary(report) }
     /// The proposal retains the original diagnostic for export and comparison.
     static func roadFailure(_ reason: String) -> String {
         if let match = reason.wholeMatch(of: #/([0-9]+) of ([0-9]+) observations have no eligible edge within ([0-9]+) m\. No route is invented across unmatched observations\./#) {
@@ -29,28 +25,8 @@ enum ArchiveText {
         }
         return String(localized: "이 도로망에서 경로를 계산하지 못했습니다. 이동 수단, 위치 기록과 도로망 범위를 확인하세요.")
     }
-    /// Presentation only: serialized evidence and enum identifiers stay unchanged.
-    static func label(_ value: String) -> String {
-        let labels = ["Unknown": String(localized: "알 수 없음"), "unknown": String(localized: "알 수 없음"), "Walking": String(localized: "걷기"), "Cycling": String(localized: "자전거"), "Driving": String(localized: "차량"),
-         "photoLocations": String(localized: "사진 촬영 위치와 직접 연결한 장소"), "photoGPS": String(localized: "사진 EXIF 촬영 위치"),
-         "humanPhotoPlace": String(localized: "직접 연결한 사진 장소 · GPS 측정 아님"),
-         "reviewedPhotoLocation": String(localized: "검토한 사진 위치 추정 · GPS 측정 아님"),
-         "Synthetic fixture": String(localized: "합성 검증 자료"), "Other / user-provided": String(localized: "기타 · 직접 제공한 자료"),
-         "Road vehicle": String(localized: "차량"), "Rail / transit": String(localized: "기차·지하철"), "Flight": String(localized: "비행기"), "Ferry": String(localized: "배"),
-         "Unreviewed": String(localized: "검토 전"), "Accepted": String(localized: "채택"), "Dismissed": String(localized: "제외"),
-         "Movement candidate": String(localized: "이동 구간"), "Unknown interval": String(localized: "기록 공백"),
-         "Embedded GPS · observed metadata": String(localized: "사진에 기록된 GPS"),
-         "Reviewed archive estimate · inferred location": String(localized: "앞뒤 위치로 추정한 위치"),
-         "직접 연결한 장소 · 사용자 기록, GPS 측정 아님": String(localized: "직접 고른 위치"), "Location unknown": String(localized: "위치 정보 없음"),
-         "Google Timeline provider interpretation · not raw GPS or confirmed presence": String(localized: "Google 타임라인의 추정 · 원시 GPS나 실제 방문 확인이 아닙니다"),
-         "Capture time unknown": String(localized: "촬영 시각 미확인"), "Recorded time set aside": String(localized: "촬영 시각 미확인 · 저장할 때 붙은 시각"), "Timezone unknown": String(localized: "촬영 시간대 미확인"),
-         "Embedded offset plus user correction": String(localized: "카메라 시계를 옮긴 시각"),
-         "Embedded UTC offset": String(localized: "사진에 기록된 시간대"), "Embedded metadata · Image I/O": String(localized: "사진 원본 정보 · Image I/O"),
-         "직접 그린 경로": String(localized: "직접 그린 경로"), "recorded": String(localized: "기록된 위치"), "interpolated": String(localized: "보간한 위치"), "observed": String(localized: "관측"), "inferred": String(localized: "추정"),
-         // A rail access part's side, saved in Korean.
-         "열차 출발 전": String(localized: "열차 출발 전"), "열차 도착 후": String(localized: "열차 도착 후")]
-        return labels[value] ?? value
-    }
+    /// Presentation only (`PhotoInfoText.label`, the core's).
+    static func label(_ value: String) -> String { PhotoInfoText.label(value) }
     static func transitMode(_ mode: TransitMode) -> String {
         switch mode {
         case .tram: String(localized: "노면전차")
@@ -89,13 +65,8 @@ enum ArchiveText {
     }
     /// A location record's saved title, with the name the app gave the trip photos' EXIF record
     /// ("여행 사진의 EXIF 위치 · 12장", kept as written) in the reader's language.
-    static func evidenceTitle(_ value: String) -> String {
-        let prefix = "여행 사진의 EXIF 위치 · "
-        guard value.hasPrefix(prefix), value.hasSuffix("장") else { return value }
-        let count = value.dropFirst(prefix.count).dropLast()
-        guard !count.isEmpty, count.allSatisfy({ $0.isASCII && $0.isNumber }) else { return value }
-        return String(localized: "여행 사진의 EXIF 위치") + " · " + AppLanguage.photos(String(count))
-    }
+    /// The core's words (`TripEditing.evidenceTitle`).
+    static func evidenceTitle(_ value: String) -> String { TripEditing.evidenceTitle(value) }
     static func observationOrigin(_ origin: TrackObservation.Origin) -> String {
         switch origin {
         case .recordedTrack: String(localized: "기록된 트랙 위치")
@@ -108,16 +79,7 @@ enum ArchiveText {
         }
     }
     static func timeBasis(_ resolution: CameraClock.Resolution, parameters: ClockParameters?) -> String {
-        if parameters?.isEstimate == true {
-            return String(localized: "앱이 추정한 촬영 시각")
-        }
-        if parameters?.reportedCaptureTime != nil {
-            return String(localized: "직접 입력한 시각")
-        }
-        if resolution.corrected != nil, let parameters, let zone = parameters.timeZoneID {
-            return String(localized: "고른 시간대 · \(String(describing: PhotoInfoText.zoneName(zone, at: resolution.corrected ?? Date())))")
-        }
-        return label(resolution.timeBasis)
+        PhotoInfoText.timeBasis(resolution, parameters: parameters)
     }
 
 }

@@ -32,11 +32,15 @@ extension LibrarySession {
 
     /// The kept readings, by photo.
     public func flightScreenReadings(ids: Set<UUID>? = nil) throws -> [UUID: FlightScreenReading] {
-        var result: [UUID: FlightScreenReading] = [:]
-        for reading in try database.entities(Self.flightScreenKind, as: FlightScreenReading.self) where ids?.contains(reading.photoID) ?? true {
-            result[reading.photoID] = reading
+        // Every reading of the library, decoded once while the library stays as it is (a reading counts as a change):
+        // opening a trip asks for them twice (the cabin photos and the tickets).
+        let all = try remembered(\.flightScreens, key: true, same: ==) {
+            var result: [UUID: FlightScreenReading] = [:]
+            for reading in try database.entities(Self.flightScreenKind, as: FlightScreenReading.self) { result[reading.photoID] = reading }
+            return result
         }
-        return result
+        guard let ids else { return all }
+        return all.filter { ids.contains($0.key) }
     }
 
     /// The photos of a trip whose text may show an in-flight screen and that were not read yet: those
@@ -110,10 +114,14 @@ extension LibrarySession {
     /// flights the trip's tickets name (`flightTickets`).
     /// `scenes` is the scene read in each photo (`FlightModes.scenes`).
     public func flightEvidence(tripID: UUID) throws -> (cabin: Set<UUID>, seen: Set<UUID>, scenes: [UUID: String], landings: [Date], tickets: [FlightTicketLeg]) {
+        var trace = SnapshotStepTrace("flights")
         let workspace = try tripWorkspace(tripID: tripID)
+        trace.step("workspace")
         let ids = Set(workspace.photos.map(\.id))
         let screens = try flightScreenReadings(ids: ids).compactMapValues(\.current)
+        trace.step("screen readings \(screens.count)")
         let scenes = try photoScenes(ids: ids)
+        trace.step("scenes \(scenes.count)")
         let cabin = Set(scenes.filter { $0.value == PhotoSceneContext.cabin }.keys).union(screens.keys)
         let times = Dictionary(workspace.photos.compactMap { photo in photo.time.map { (photo.id, $0) } }, uniquingKeysWith: { first, _ in first })
         // A local time the photo's own clock shows makes no time left (`FlightScreenText.beside`).
@@ -121,7 +129,10 @@ extension LibrarySession {
             let wall = try database.photo(id: id).flatMap { FlightScreenText.wallClock($0.metadata.capturedAt) }?.timeIntervalSince1970
             return times[id].flatMap { time in screen.beside(wall: wall).secondsToLanding.map { time.addingTimeInterval($0) } }
         }
-        return (cabin, Set(scenes.keys).subtracting(cabin), scenes, landings.sorted(), try flightTickets(tripID: tripID))
+        trace.step("landings")
+        let tickets = try flightTickets(tripID: tripID)
+        trace.step("tickets")
+        return (cabin, Set(scenes.keys).subtracting(cabin), scenes, landings.sorted(), tickets)
     }
 
     typealias ScreenReading = (lines: [FlightScreenText.Line], screen: FlightScreenText?)

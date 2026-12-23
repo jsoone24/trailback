@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// Copies of Archive.sqlite the app makes on its own, inside the library: before an automatic
 /// pass rewrites many records of a trip, and once a day otherwise. The newest two are kept, and the
@@ -75,7 +77,11 @@ enum ArchiveSnapshots {
     static func freeBytes(at folder: URL) -> Int64? {
         let path = folder.standardizedFileURL.path
         if let room = roomForTests.withLock({ $0.first { path.hasPrefix($0.key) }?.value }) { return room }
+        #if canImport(Darwin)
         return (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        #else
+        return (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init)
+        #endif
     }
     /// The room tests give the folders under a path, so that copies and compaction behave the same on
     /// any disk. Nothing sets it outside the tests.

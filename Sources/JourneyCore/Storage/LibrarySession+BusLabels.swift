@@ -19,7 +19,7 @@ public struct RecallTransitLabel: Codable, Identifiable, Equatable, Sendable {
 
 extension LibrarySession {
     public func recallTransitLabels(tripID: UUID) throws -> [RecallTransitLabel] {
-        try database.entities("recallTransitLabel", as: RecallTransitLabel.self).filter { $0.tripID == tripID }
+        try database.entities("recallTransitLabel", tripID: tripID, as: RecallTransitLabel.self)
     }
 
     /// Names the bus line of each road hop that something says was a bus ride (a Timeline bus segment),

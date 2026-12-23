@@ -10,14 +10,18 @@ extension LibrarySession {
     /// Read the workspace, map and stages against one SQLite snapshot.
     public func recallPresentation(tripID: UUID, analysisID: UUID? = nil,
         includeRoadCandidates: Bool = true, automaticRoadChoice: Bool = true,
-        onPreview: (@Sendable (RecallPresentation) -> Void)? = nil) throws -> RecallPresentation {
+        onPreview: (@Sendable (RecallPresentation) -> Void)? = nil,
+        phase: ((String) -> Void)? = nil) throws -> RecallPresentation {
         try database.execute("BEGIN DEFERRED")
         do {
             let workspace = try tripWorkspace(tripID: tripID, analysisID: analysisID)
             let trip = workspace.revision.trip
+            phase?("workspace")
             let routing = !workspace.isAnalysisStale && workspace.analysis != nil
                 ? try routingSnapshot(tripID: tripID, analysisID: workspace.analysis?.id) : nil
+            phase?("routing snapshot")
             let partitions = try currentRecallRoutePartitionStates(workspace: workspace, routingInput: routing)
+            phase?("partitions")
             var routes: [JournalRouteSource] = [], warnings: [String] = []
             do {
                 routes = try journalRoutes(workspace: workspace, interval: DateInterval(start: trip.start, end: trip.end),
@@ -26,6 +30,7 @@ extension LibrarySession {
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { warnings.append(String(localized: "검토한 경로의 출처를 확인하지 못해 경로를 표시하지 않습니다. \(String(describing: error.localizedDescription))")) }
+            phase?("journal routes")
             if workspace.isAnalysisStale { warnings.append(String(localized: "자료가 바뀌어 이전 경로 가설을 숨겼습니다. 현재 자료로 다시 분석하고 검토하세요.")) }
             if partitions.contains(where: \.modeSuggestionReviewChanged) {
                 warnings.append(String(localized: "참고한 수단 제안의 사용자 검토가 바뀌었습니다. 저장한 경로 이력은 유지하며 이동 단계에서 근거를 다시 확인하세요."))
@@ -40,6 +45,7 @@ extension LibrarySession {
             catch { warnings.append(String(localized: "비행 사진 예상 기록을 확인하지 못해 예상 표시를 숨겼습니다. 기존 사진·경로 기록은 유지됩니다.")) }
             if forecasts.hiddenCount > 0 { warnings.append(String(localized: "사진 시각·항공 근거가 바뀌어 비행 사진 예상 \(String(describing: forecasts.hiddenCount))장을 숨겼습니다. 기존 예상 이력은 유지됩니다.")) }
             if !forecasts.records.isEmpty { warnings.append(String(localized: "비행 사진 예상 \(String(describing: forecasts.records.count))장은 공항·입력한 시각 기반의 표시용 가설입니다. GPS·실제 비행 경로 근거가 아닙니다.")) }
+            phase?("forecasts")
             let reviewed = try RecallMapBuilder.build(trip: trip, observations: workspace.observations, routes: routes, sourceWarnings: warnings)
             let times = Dictionary(uniqueKeysWithValues: workspace.observations.map { ($0.id, $0.timestamp) })
             var unknownSpans = reviewed.unknownSpans
@@ -56,6 +62,7 @@ extension LibrarySession {
                     unknownSpans.append(.init(start: time, end: time, count: 1))
                 }
             }
+            phase?("map build")
             let reviewedRoadIDs = Set(reviewed.layers.compactMap(\.roadProposalID))
             var reviewedRoadModes: [UUID: Set<RoadMode>] = [:]
             var reviewedRoadMovements: [UUID: UUID] = [:]
@@ -75,19 +82,23 @@ extension LibrarySession {
             } ?? [:]
             // The journeys' slices, by id: one that is drawn stands its own photos on its line, in place of
             // whatever a road matched for that movement alone moved.
+            phase?("road adjustments")
             let slices = movedAnalysis == nil || !automaticRoadChoice ? [:] : Dictionary((routing?.proposals ?? []).filter(\.isRouteFirst).map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first })
             // Train rides: the map draws the railway and leaves out the road guesses under it
             // (`RecallTripMapView.dayLayers`), so those stand no photo either.
             let rides = moves.isEmpty && !slices.values.contains(where: { $0.positionAdjustments != nil }) ? []
                 : ((try? recallRailLines(tripID: tripID)) ?? []).filter { $0.end > $0.start }
+            phase?("rail rides")
             let proposalRoads = moves.isEmpty && slices.isEmpty ? [:] : Dictionary((routing?.proposals ?? []).map {
                 ($0.id, RecallPhotoDisplayPosition.DrawnRoad(movementID: $0.movementID, mode: $0.mode))
             }, uniquingKeysWith: { first, _ in first })
+            phase?("proposal roads")
             // Photos taken at one place (`RecallPhotoStays`): they stand at one centre and no road guess
             // runs between them, as no route is asked for between them.
             let stays = workspace.isHistorical ? [] : try recallPhotoStays(workspace: workspace)
             // The automatic road guesses under a route the owner drew are not drawn: the owner's line is the one for that time.
+            phase?("stays")
             let ownerSpans = routes.filter { $0.ownerRouteID != nil }.map { DateInterval(start: $0.start, end: $0.end) }
             func presentation(candidates all: [RecallMapLayer]) throws -> RecallPresentation {
                 let candidates = ownerSpans.isEmpty ? all : all.filter { !RecallOwnerRouteCoverage.covers(start: $0.start, end: $0.end, spans: ownerSpans) }
@@ -147,6 +158,7 @@ extension LibrarySession {
             let result: RecallPresentation
             if includeRoadCandidates, let routing, !routing.proposals.isEmpty {
                 if let onPreview { onPreview(try presentation(candidates: [])) }
+                phase?("preview presentation")
                 try Task.checkCancellation()
                 let modes = try acceptedRecallMovementModes(workspace: workspace)
                 let candidates = try recallRoadCandidateLayers(workspace: workspace, coverageInput: (routing, []), acceptedModes: modes, automaticChoice: automaticRoadChoice,
@@ -154,6 +166,7 @@ extension LibrarySession {
                         let warning = String(localized: "도로 자료 ‘\(String(describing: source.title))’를 확인할 수 없어 이 자료의 후보선을 제외했습니다.")
                         if !warnings.contains(warning) { warnings.append(warning) }
                     })
+                phase?("road candidates")
                 // Where a journey placed a photo by its time, by slice: its road may start or end there.
                 let timePlaced = Dictionary(routing.proposals.filter(\.isRouteFirst).map { proposal in
                     (proposal.id, Dictionary((proposal.positionAdjustments ?? []).filter { $0.basis == .timeInterpolated }
@@ -164,6 +177,7 @@ extension LibrarySession {
             } else {
                 result = try presentation(candidates: [])
             }
+            phase?("final presentation")
             try Task.checkCancellation()
             try database.execute("COMMIT")
             return result

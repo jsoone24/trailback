@@ -53,7 +53,7 @@ struct RoadCoverageMemo {
             guard let data = try? JSONEncoder().encode(rows), data.count <= Self.byteLimit else { return }
             do {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: file, options: .atomic)
+                try ReplaceableFile.write(data, to: file)
             } catch { /* A read-only or full cache never prevents route calculation. */ }
         }
     }

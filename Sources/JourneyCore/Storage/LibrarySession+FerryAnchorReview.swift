@@ -20,7 +20,7 @@ public struct FerryAnchorReview: Identifiable, Codable, Sendable {
 
 extension LibrarySession {
     public func ferryAnchorReviewHistory(tripID: UUID) throws -> [FerryAnchorReview] {
-        try database.entities("ferryAnchorReview", as: FerryAnchorReview.self).filter { $0.tripID == tripID }
+        try database.entities("ferryAnchorReview", tripID: tripID, as: FerryAnchorReview.self)
     }
 
     /// Reopen only the current revision of this crossing. Re-evaluate the

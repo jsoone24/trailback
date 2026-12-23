@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// Road areas parsed ahead of need, on threads of their own, while the library session works through
 /// the areas before them. An area's graph (and its snap index for each mode asked for) is a function of

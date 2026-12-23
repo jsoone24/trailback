@@ -51,7 +51,7 @@ extension JournalNotebook {
     /// "HH:mm" on the clock the traveller's day shows at that moment (a day can change zone).
     private static func localClock(_ date: Date, scope: JournalTravelDayScope?, fallback: String) -> String {
         let zoneID = scope.map { $0.transitions.last { $0.time <= date }?.toTimeZoneID ?? $0.initialTimeZoneID } ?? fallback
-        let formatter = DateFormatter()
+        let formatter = ZoneFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = TimeZone(identifier: zoneID) ?? .gmt; formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)

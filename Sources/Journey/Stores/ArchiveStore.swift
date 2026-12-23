@@ -679,77 +679,15 @@ final class ArchiveStore {
     var days: [PhotoDay] { grouped(photos) }
     var relationships: PhotoRelationships { snapshot?.relationships ?? PhotoRelationships(photos: []) }
     var filteredPhotos: [PhotoRecord] {
-        // Every photo is tested by itself against values read here once: runs of the library side by side,
-        // each with its own memo of camera models (a model often repeats across a folder), and the sort
-        // keys read with them. The result is sorted afterwards (`browsingOrder`), so the runs' order changes nothing.
-        let scope = photoScope, search = search, subjects = photoSubjects, display = photoCaptureDisplayIndex
-        let contentIndex = photoContentIndex
-        let semanticMatches = semanticSearch.activeResult?.matches ?? [:]
-        let photos = photos
-        let part = max(2_048, photos.count / (RoutingTuning.workers * 4) + 1)
-        let parts = stride(from: 0, to: photos.count, by: part).map { $0..<min($0 + part, photos.count) }
-        let kept = ParallelWork.mapInOrder(parts) { range -> [(key: String, photo: PhotoRecord)] in
-            var cameraMatches: [String: Bool] = [:]
-            return photos[range].compactMap { photo in
-                func shown() -> Bool {
-                    guard scope.contains(photo) else { return false }
-                    if search.isEmpty || photo.relativePath.localizedStandardContains(search) { return true }
-                    if subjects[photo.id]?.contains(where: { $0.name.localizedStandardContains(search) }) == true { return true }
-                    if let camera = photo.metadata.camera {
-                        let matches: Bool
-                        if let saved = cameraMatches[camera] { matches = saved }
-                        else { matches = camera.localizedStandardContains(search); cameraMatches[camera] = matches }
-                        if matches { return true }
-                    }
-                    return semanticMatches[photo.id] != nil || (contentIndex.count > 0 && contentIndex.matches(photoID: photo.id, query: search))
-                }
-                return shown() ? (display.value(for: photo.id)?.sortKey ?? "9999", photo) : nil
-            }
-        }.flatMap { $0 }
-        return Self.browsingOrder(kept)
-    }
-    /// `kept` sorted by capture key, then path, as one stable sort of it gives: runs of it are sorted side
-    /// by side, then neighbouring runs merged side by side, a level at a time, the earlier run first on a
-    /// tie. Fewer than two runs' worth (and `width` 1) sorts here in one go.
-    nonisolated static func browsingOrder(_ kept: [(key: String, photo: PhotoRecord)], width: Int = RoutingTuning.workers,
-                                          minimum: Int = 2_048) -> [PhotoRecord] {
-        func before(_ a: (key: String, photo: PhotoRecord), _ b: (key: String, photo: PhotoRecord)) -> Bool {
-            (a.key, a.photo.relativePath) < (b.key, b.photo.relativePath)
-        }
-        let part = max(minimum, kept.count / (max(1, width) * 4) + 1)
-        guard width > 1, kept.count > part else { return kept.sorted(by: before).map(\.photo) }
-        var runs = ParallelWork.mapInOrder(stride(from: 0, to: kept.count, by: part).map { $0..<min($0 + part, kept.count) }, width: width) {
-            kept[$0].sorted(by: before)
-        }
-        while runs.count > 1 {
-            let level = runs
-            runs = ParallelWork.mapInOrder(Array(stride(from: 0, to: level.count, by: 2)), width: width) { first in
-                guard first + 1 < level.count else { return level[first] }
-                let left = level[first], right = level[first + 1]
-                var merged: [(key: String, photo: PhotoRecord)] = []
-                merged.reserveCapacity(left.count + right.count)
-                var l = 0, r = 0
-                while l < left.count, r < right.count {
-                    if before(right[r], left[l]) { merged.append(right[r]); r += 1 } else { merged.append(left[l]); l += 1 }
-                }
-                merged += left[l...]; merged += right[r...]
-                return merged
-            }
-        }
-        return runs[0].map(\.photo)
+        // The core's rules, as on every screen (`PhotoBrowsing.filtered`).
+        PhotoBrowsing.filtered(photos, scope: photoScope, search: search, subjects: photoSubjects, contentIndex: photoContentIndex,
+                               semanticMatches: Set((semanticSearch.activeResult?.matches ?? [:]).keys))
     }
     var visiblePhotos: [PhotoRecord] { shown(filteredPhotos) }
     /// The photos `photos` shows: with RAW+JPEG as one, a pair counts once unless its two files differ in time.
     private func shown(_ photos: [PhotoRecord]) -> [PhotoRecord] {
-        guard groupsRAWCompanions else { return photos }
         // Read once, not once per photo: each read of `relationships` copies the library snapshot.
-        let relationships = self.relationships, index = photoCaptureDisplayIndex
-        let visibleIDs = Set(photos.map(\.id))
-        return photos.filter { photo in
-            let representative = relationships.representativeID(for: photo.id)
-            if representative == photo.id || !visibleIDs.contains(representative) { return true }
-            return index.hasDifferentTimeOrBasis(photo.id, representative)
-        }
+        PhotoBrowsing.shown(photos, relationships: relationships, display: photoCaptureDisplayIndex, groupsRAWCompanions: groupsRAWCompanions)
     }
     /// The trip that holds a photo (the first listed, as the sidebar orders them), for 모든 사진's
     /// 이 여행에서 보기. Built once per set of trip revisions, not per photo tile.
@@ -910,7 +848,7 @@ final class ArchiveStore {
         Task {
             guard let folder = await FilePanel.url(from: panel), panelChoiceGoesAhead(madeFor: session) else { return }
             // The trips stay readable while photos come in: the task shows on the status line with 멈추기.
-            perform(activity: String(localized: "사진을 가져오는 중…"), cancellable: true, blocksWindow: false, copying: .importing) {
+            perform(activity: PhotoImportText.adding, cancellable: true, blocksWindow: false, copying: .importing) {
                 let report = try await session.reference(folder: folder) { update in
                     await self.updateProgress(update)
                 }
@@ -921,7 +859,7 @@ final class ArchiveStore {
 
     func rescan(_ source: SourceStatus) {
         guard let session else { return }
-        perform(activity: String(localized: "새 사진을 가져오는 중…"), cancellable: true, blocksWindow: false, copying: .rescanning) {
+        perform(activity: PhotoImportText.rescanning, cancellable: true, blocksWindow: false, copying: .rescanning) {
             let report = try await session.rescan(sourceID: source.id) { update in
                 await self.updateProgress(update)
             }
@@ -957,31 +895,19 @@ final class ArchiveStore {
 
     /// The question for `pendingRemoval`, in what it changes for the owner.
     var removalConfirmation: RemovalConfirmation? {
+        // The core's words, as on every screen (`LibraryRemovalText`).
+        let question: LibraryRemovalText.Question
         switch pendingRemoval {
         case .trip(let id):
             guard let trip = trips.first(where: { $0.trip.id == id })?.trip else { return nil }
-            return RemovalConfirmation(title: String(localized: "‘\(String(describing: trip.title))’ 여행을 삭제할까요?"),
-                message: String(localized: "여행 목록에서 사라지고, 이 여행의 지도와 하루 기록도 더 이상 보이지 않습니다. ")
-                    + String(localized: "사진 \(String(describing: TripStatistics.grouped(trip.photoIDs.count)))장은 보관함에 그대로 남고, 사진 원본도 바뀌지 않습니다. ")
-                    + String(localized: "삭제하기 전에 보관함 사본을 만들어 14일 동안 보관합니다."),
-                action: String(localized: "여행 삭제"))
+            question = LibraryRemovalText.trip(trip)
         case .folder(let id):
             guard let source = snapshot?.sources.first(where: { $0.id == id }) else { return nil }
-            let leaving = Set(photos.filter { $0.sourceID == id }.map(\.id))
-            let tripCount = trips.filter { !leaving.isDisjoint(with: $0.trip.photoIDs) }.count
-            let leavingCount = TripStatistics.grouped(leaving.count)
-            var message = (tripCount > 0
-                ? String(localized: "이 폴더의 사진 \(String(describing: leavingCount))장이 보관함과 여행 \(String(describing: tripCount))개, 그 하루 기록에서 빠지고 보관함에 저장된 미리보기도 지워집니다. ")
-                : String(localized: "이 폴더의 사진 \(String(describing: leavingCount))장이 보관함에서 빠지고 보관함에 저장된 미리보기도 지워집니다. "))
-                + (tripCount > 0 ? String(localized: "하루 기록의 글과 폴더 안의 사진 원본은 그대로 남습니다. ") : String(localized: "폴더 안의 사진 원본은 그대로 남습니다. "))
-                // Photo ids are not kept: a folder added again comes in as new photos.
-                + String(localized: "폴더를 다시 추가하면 사진은 새 사진으로 들어오고, 여행·하루 기록과 사진 시간·위치 보정은 돌아오지 않습니다. ")
-            if photoWatching.status(id).phase != .off { message += String(localized: "새 사진 자동 추가도 꺼집니다. ") }
-            message += String(localized: "빼기 전에 보관함 사본을 만들어 14일 동안 보관합니다.")
-            return RemovalConfirmation(title: String(localized: "‘\(String(describing: source.record.name))’ 폴더를 보관함에서 뺄까요?"),
-                message: message, action: String(localized: "보관함에서 빼기"))
+            question = LibraryRemovalText.folder(source.record.name, sourceID: id, photos: photos, trips: trips,
+                                                 watched: photoWatching.status(id).phase != .off)
         case nil: return nil
         }
+        return RemovalConfirmation(title: question.title, message: question.message, action: question.action)
     }
 
     func confirmRemoval(_ removal: LibraryRemoval) {
@@ -1013,7 +939,7 @@ final class ArchiveStore {
                     if onTripScreen { self.navigation = "trips" }
                 } else if onTripScreen { self.navigation = "all" }
             }
-            self.status = String(localized: "‘\(String(describing: trip.title))’ 여행을 삭제했습니다 · 사진은 보관함에 남아 있고, 삭제 전 보관함 사본은 14일 동안 보관합니다")
+            self.status = TripEditing.deletedLine(trip.title)
         }
     }
 
@@ -1021,7 +947,7 @@ final class ArchiveStore {
     private func removeFolder(_ id: UUID) {
         guard let session, let source = snapshot?.sources.first(where: { $0.id == id }) else { return }
         let leaving = Set(photos.filter { $0.sourceID == id }.map(\.id))
-        perform(activity: String(localized: "사진 폴더를 보관함에서 빼는 중…"), blocksWindow: true, failure: String(localized: "사진 폴더를 빼지 못했습니다")) {
+        perform(activity: PhotoImportText.removing, blocksWindow: true, failure: String(localized: "사진 폴더를 빼지 못했습니다")) {
             let result = try await session.removeSource(sourceID: id)
             self.photoWatching.disable(id)
             if self.navigation == "source:" + id.uuidString { self.navigation = "all" }
@@ -1037,8 +963,7 @@ final class ArchiveStore {
                 // The trip's route is worked out again without the photos, once this ends.
                 self.analyzeTripAfterCurrentWork(tripID: open)
             }
-            self.status = String(localized: "‘\(String(describing: source.record.name))’ 폴더를 보관함에서 뺐습니다 · 사진 \(String(describing: TripStatistics.grouped(result.removedPhotoCount)))장. ")
-                + String(localized: "원본 파일은 그대로이고, 빼기 전 보관함 사본은 14일 동안 보관합니다")
+            self.status = PhotoImportText.removed(folder: source.record.name, photos: result.removedPhotoCount)
         }
     }
 
@@ -1178,9 +1103,7 @@ final class ArchiveStore {
         if !visiblePhotos.contains(where: { $0.id == selectedPhotoID }) { selectedPhotoID = nil }
     }
 
-    private func grouped(_ photos: [PhotoRecord]) -> [PhotoDay] {
-        Dictionary(grouping: photos, by: { photoCaptureDisplayIndex.value(for:$0.id)?.dayKey ?? "undated" }).map { PhotoDay(id: $0.key, photos: $0.value) }.sorted { $0.id < $1.id }
-    }
+    private func grouped(_ photos: [PhotoRecord]) -> [PhotoDay] { PhotoBrowsing.days(photos, display: photoCaptureDisplayIndex) }
     /// `read`: the library's snapshot already read as it opened (`LibrarySession.openWithSnapshot`), which
     /// reads nothing the settings below change; read here otherwise.
     private func attach(_ library: LibrarySession, read: LibrarySnapshot? = nil) async throws {
@@ -1264,16 +1187,11 @@ final class ArchiveStore {
         else if report.imported > 0, trips.isEmpty, !photos.isEmpty { editTrip(around: unassignedImportedPhoto(report)) }
     }
     private func updateProgress(_ update: PhotoImportProgress) {
-        switch update {
-        case .discovering(let files, let photos):
-            progressIsDeterminate = false
-            progress = 0
-            activity = String(localized: "폴더 확인 중 · 파일 \(String(describing: files))개 · 사진 후보 \(String(describing: photos))개")
-        case .reading(let completed, let total):
-            progressIsDeterminate = true
-            progress = total > 0 ? Double(completed) / Double(total) : 1
-            activity = String(localized: "사진 읽는 중 · \(String(describing: total))개 중 \(String(describing: completed))개")
-        }
+        // The core's words, as on every screen (`PhotoImportText.progress`).
+        let shown = PhotoImportText.progress(update)
+        progressIsDeterminate = shown.fraction != nil
+        progress = shown.fraction ?? 0
+        activity = shown.activity
     }
     /// Runs one task of the library at a time. Only long work locks the window (`blocksWindow`, by
     /// default whatever can be stopped); anything else leaves it usable, and work that ends within
@@ -1316,7 +1234,7 @@ final class ArchiveStore {
             do { await photoWatching.pauseAndWait(); try Task.checkCancellation(); try await action() }
             catch is CancellationError {
                 if let session { _ = try? await reloadSnapshot(session) } else { snapshot = nil }
-                status = String(localized: "작업을 취소했습니다. 이미 저장된 기록은 유지됩니다.")
+                status = PhotoImportText.cancelled
             }
             catch { present(error, title: failureTitle) }
         }

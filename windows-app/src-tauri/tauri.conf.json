@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Trailback",
+  "version": "0.1.0",
+  "identifier": "io.github.jsoone24.trailback",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Trailback",
+        "width": 1260,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 620,
+        "browserAcceleratorKeys": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: blob: https:; connect-src 'self' ipc: http://ipc.localhost https: data: blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https:; frame-src 'self' asset: http://asset.localhost",
+      "assetProtocol": { "enable": true, "scope": [] }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "deb", "appimage", "rpm"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "../../Sources/Journey/Resources/TimeZones/": "resources/TimeZones/",
+      "../../Sources/Journey/Resources/Airports/": "resources/Airports/",
+      "../../Sources/Journey/Resources/Localization/en.lproj/": "resources/Localization/en.lproj/",
+      "../../Sources/Journey/Resources/Fonts/PDF/": "resources/Fonts/PDF/",
+      "../../Sources/Journey/Resources/Fonts/OFL.txt": "resources/Fonts/OFL.txt"
+    },
+    "copyright": "© Jongsoo Han. MIT License.",
+    "publisher": "Trailback",
+    "category": "Photography",
+    "shortDescription": "Trailback",
+    "windows": { "nsis": { "languages": ["Korean", "English"], "displayLanguageSelector": true, "installMode": "currentUser", "startMenuFolder": "Trailback", "installerHooks": "windows/hooks.nsh" } },
+    "linux": { "deb": { "section": "graphics" } }
+  }
+}

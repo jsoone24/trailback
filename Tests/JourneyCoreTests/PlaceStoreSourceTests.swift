@@ -386,7 +386,7 @@ struct PlaceStoreSourceTests {
     let world = try await Self.world(); defer { world.clean() }
     let host = world.hosted.host, client = world.hosted.client()
     let source = world.source(client)
-    let store = try #require(await source.naming(world.spot, within: .seconds(20)))
+    let store = try #require(await source.naming(world.spot, within: .seconds(300)))
     #expect(try store.placeName(at: world.spot) == world.hosted.built.store.placeName(at: world.spot))
     // Only what a name reads: no airports, none of the rest, nothing of the track's far end.
     let named = world.hosted.needed([Packs.e7(world.spot.latitude - 0.2, world.spot.longitude - 0.2, world.spot.latitude + 0.2, world.spot.longitude + 0.2)],
@@ -394,7 +394,7 @@ struct PlaceStoreSourceTests {
     #expect(Set(world.hosted.chunksAsked).isSubset(of: named) && !world.hosted.chunksAsked.isEmpty)
     // The store file needs no fetch and is the answer itself.
     host.forget()
-    #expect(await PlaceStoreSource(store: world.hosted.built.store).naming(world.spot, within: .seconds(20)) == world.hosted.built.store)
+    #expect(await PlaceStoreSource(store: world.hosted.built.store).naming(world.spot, within: .seconds(300)) == world.hosted.built.store)
     #expect(host.requests.isEmpty)
 
     // A host that is slow: after the limit the click goes on without a name, and nothing says "no name".

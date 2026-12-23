@@ -73,8 +73,24 @@ public enum CameraClock {
         }
     }
 
+    /// The zone an offset such as "+09:00" names. A trip's photos share a few offsets, and reading one (a regular
+    /// expression and a zone object) for every photo cost more than the rest of the photo's time on Windows, so each is read once.
     static func offsetZone(_ offset: String?) -> TimeZone? {
-        guard let offset, offset.range(of: #"^[+-][0-9]{2}:[0-9]{2}$"#, options: .regularExpression) != nil,
+        guard let offset else { return nil }
+        zones.lock.lock(); defer { zones.lock.unlock() }
+        if let known = zones.byOffset[offset] { return known }
+        let zone = readOffsetZone(offset)
+        if zones.byOffset.count < 512 { zones.byOffset[offset] = .some(zone) }
+        return zone
+    }
+    private final class OffsetZones: @unchecked Sendable {
+        let lock = NSLock()
+        var byOffset: [String: TimeZone?] = [:]
+    }
+    private static let zones = OffsetZones()
+
+    private static func readOffsetZone(_ offset: String) -> TimeZone? {
+        guard offset.range(of: #"^[+-][0-9]{2}:[0-9]{2}$"#, options: .regularExpression) != nil,
               let hours = Int(offset.dropFirst().prefix(2)), let minutes = Int(offset.suffix(2)), minutes < 60 else { return nil }
         let seconds = (hours * 3600 + minutes * 60) * (offset.hasPrefix("-") ? -1 : 1)
         guard abs(seconds) <= 14 * 3600 else { return nil }

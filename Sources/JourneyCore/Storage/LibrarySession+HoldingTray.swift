@@ -31,7 +31,7 @@ extension LibrarySession {
     /// The trip's photos in its 임시 보관함, in the order they were put in.
     public func trayPhotoIDs(tripID: UUID) throws -> [UUID] {
         let members = Set(try currentTrip(id: tripID)?.trip.photoIDs ?? [])
-        let records = try database.entities(Self.trayHoldKind, as: PhotoTrayHold.self).filter { $0.tripID == tripID }
+        let records = try database.entities(Self.trayHoldKind, tripID: tripID, as: PhotoTrayHold.self)
         return PhotoTrayHold.held(records).filter(members.contains)
     }
 

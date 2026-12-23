@@ -148,17 +148,10 @@ extension ArchiveStore {
             routeDrawingPhotoDay(id).map { $0.dayKey == hopDay } ?? false
         }
     }
-    /// The ends of a move leaving at `start` and arriving at `end` among photos sorted by time: the last
-    /// usable photo at or before `start` (the first after it, where none is), and the first usable one at
-    /// or after `end` other than that. Read outward from the two times, so thousands of photos check only a few.
+    /// The ends of a move among photos sorted by time: the core's rule (`OwnerRouteEnds.hopEnds`).
     nonisolated static func hopEnds(_ timed: [(id: UUID, time: Date)], start: Date, end: Date,
                                     usable: (UUID) -> Bool) -> (start: UUID?, end: UUID?) {
-        let split = timed.firstIndex { $0.time > start } ?? timed.count
-        guard let before = timed[..<split].reversed().lazy.first(where: { usable($0.id) }) ?? timed[split...].lazy.first(where: { usable($0.id) }) else {
-            return (nil, nil)
-        }
-        let after = timed.lazy.first { $0.time >= end && $0.id != before.id && usable($0.id) }
-        return (before.id, after?.id)
+        OwnerRouteEnds.hopEnds(timed, start: start, end: end, usable: usable)
     }
 
     /// 경로 그리기 on a move, from its row's menu, 여행 > 선택한 이동 or a double click on its line on the

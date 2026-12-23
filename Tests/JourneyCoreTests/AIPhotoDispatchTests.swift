@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import JourneyCore
 
+#if !os(Windows)
 struct AIPhotoDispatchTests {
     @Test func acknowledgedPressureStartsOneExactFixtureRequestButCannotBypassPolicyOrReplay() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
@@ -87,3 +88,4 @@ struct AIPhotoDispatchTests {
         #expect(try await library.aiLedgerSnapshot().claims.isEmpty)
     }
 }
+#endif

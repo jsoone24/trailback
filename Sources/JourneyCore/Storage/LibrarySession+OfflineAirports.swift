@@ -3,7 +3,7 @@ import Foundation
 extension LibrarySession {
     /// The aerodromes the last calculation kept for a trip; nil before one ran with the place store.
     public func offlineAirportSet(tripID: UUID) throws -> OfflineAirportSet? {
-        try database.entities("offlineAirportSet", as: OfflineAirportSet.self).last { $0.tripID == tripID }
+        try database.lastEntity("offlineAirportSet", tripID: tripID, as: OfflineAirportSet.self)
     }
 
     /// The airports of a trip's flights: the app's bundled catalog (`useAirports`) with the aerodromes the

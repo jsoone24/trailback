@@ -16,7 +16,10 @@ extension Database {
     /// Every row of one kind in saved order; a large kind is read in rowid slices on connections of
     /// their own side by side, as one statement reads it.
     private func kindRows(_ kind: String) throws -> [Data] {
-        try rowsSideBySide(kind: kind, { slice in "SELECT payload FROM entities WHERE kind=?\(slice) ORDER BY rowid" }, [.text(kind)])
+        if kind == "networkDataset", hasNetworkDatasetIndex {
+            return try rows("SELECT payload FROM entities INDEXED BY entities_network_dataset WHERE kind='networkDataset' ORDER BY rowid")
+        }
+        return try rowsSideBySide(kind: kind, { slice in "SELECT payload FROM entities WHERE kind=?\(slice) ORDER BY rowid" }, [.text(kind)])
     }
     /// Kinds read whole many times in one analysis, kept while their rows stay as they were (`kept`).
     static let keptKinds: Set<String> = ["clockRevision", "locationRevision", "semanticInterval", "evidenceSource"]
@@ -33,6 +36,10 @@ extension Database {
     /// the older revisions: each newest row is found through its index. Falls back to reading every
     /// revision when a newest row cannot be read, so that the one before it stands in as before.
     func latestTripRevisions() throws -> [TripRevision] {
+        TripSnapshot(revisions: try latestTripRevisionRecords(), analyses: [], reviews: []).trips
+    }
+    /// Each trip's newest revision as saved, a deleted trip's too (its last revision says so).
+    func latestTripRevisionRecords() throws -> [TripRevision] {
         let rows = try rows("""
             SELECT payload FROM entities WHERE rowid IN (SELECT max(rowid) FROM entities\(indexedBy("entities_trip_revision_trip"))
               WHERE kind='tripRevision' AND \(Self.tripOfRevision) IS NOT NULL GROUP BY \(Self.tripOfRevision))
@@ -40,9 +47,11 @@ extension Database {
         // The rows are read in one statement and decoded side by side in runs (one run when they are
         // few); any row that cannot be read sends the whole read to the fallback, as one pass does.
         guard let latest = try? Self.decodeRows(rows, as: TripRevision.self) else {
-            return TripSnapshot(revisions: try entities("tripRevision", as: TripRevision.self), analyses: [], reviews: []).trips
+            var newest: [UUID: TripRevision] = [:]
+            for revision in try entities("tripRevision", as: TripRevision.self) { newest[revision.trip.id] = revision }
+            return Array(newest.values)
         }
-        return TripSnapshot(revisions: latest, analyses: [], reviews: []).trips
+        return latest
     }
     /// The newest readable revision of one trip; nil once the owner deleted the trip, as in `TripSnapshot.trips`.
     func latestTripRevision(tripID: UUID) throws -> TripRevision? {
@@ -54,7 +63,7 @@ extension Database {
     /// first; the older ones only when it cannot be read, so a trip's long history stays on disk.
     private func newestReadable<T: Decodable>(_ sql: String, _ values: [Value], as type: T.Type, accept: (T) -> Bool) throws -> T? {
         let decoder = JSONDecoder()
-        func readable(_ data: Data) -> T? { (try? decoder.decode(T.self, from: data)).flatMap { accept($0) ? $0 : nil } }
+        func readable(_ data: Data) -> T? { (try? Self.decodeRow(T.self, with: decoder, data)).flatMap { accept($0) ? $0 : nil } }
         if let first = try rows(sql + " LIMIT 1", values).first, let value = readable(first) { return value }
         for row in try rows(sql, values).dropFirst() { if let value = readable(row) { return value } }
         return nil
@@ -113,6 +122,23 @@ extension Database {
     func lastRoadProposalRowID() throws -> Int64 {
         try scalar("SELECT coalesce(max(rowid),0) FROM entities WHERE kind='roadProposal'").flatMap(Int64.init) ?? 0
     }
+    /// The points of the listed sources only (a trip's own), in the table's order.
+    func trackPoints(onlySources included: Set<UUID>) throws -> [TrackObservation] {
+        guard !included.isEmpty else { return [] }
+        let list = included.map { "'" + $0.uuidString + "'" }.joined(separator: ",")
+        return decodeReadable(try rows("SELECT payload FROM track_points WHERE source_id IN (\(list)) ORDER BY time, id"),
+                              as: TrackObservation.self, kind: "trackPoints")
+    }
+
+    /// The points of every source but `excluded` (the photos' own positions, which a snapshot of the other evidence leaves out
+    /// and which are nearly all of the table): only the rows that stay are read and decoded.
+    func trackPoints(excludingSources excluded: Set<UUID>) throws -> [TrackObservation] {
+        guard !excluded.isEmpty else { return try trackPoints() }
+        let list = excluded.map { "'" + $0.uuidString + "'" }.joined(separator: ",")
+        return decodeReadable(try rows("SELECT payload FROM track_points WHERE source_id NOT IN (\(list)) ORDER BY time, id"),
+                              as: TrackObservation.self, kind: "trackPoints")
+    }
+
     func trackPoints() throws -> [TrackObservation] {
         // In the table's order: by the time column, which is the point's own time, then by id text.
         try kept("track_points", as: TrackObservation.self, kind: "trackPoints", sortedBy: { a, b in

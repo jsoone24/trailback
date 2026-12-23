@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Vision)
 import Vision
+#endif
 
 /// Asks the vision model on this Mac which of the trip's own places a received photo shows. The
 /// question is closed: the photo and up to three of the traveller's photos from stays of the trip
@@ -48,6 +50,12 @@ public enum SharedPhotoPlaceChooser {
     /// Text in the photo (signs, tickets, receipts), recognised on this Mac. Korean and English when
     /// this macOS reads them; fewer languages otherwise.
     public static func recognizeText(_ image: Data) throws -> [String] {
+        #if !canImport(Vision)
+        guard let engine = TextRecognitionEngines.current else { throw NativeOCRError.unavailable(String(localized: "지원되는 문자 인식 언어를 찾지 못했습니다.")) }
+        let wanted = ["ko-KR", "en-US", "ja-JP", "zh-Hans", "fr-FR", "de-DE", "es-ES", "it-IT"].filter(engine.supportedLanguages().contains)
+        guard let picture = RasterOps.upright(image) else { throw AIPhotoError.invalidImage }
+        return try engine.recognize(picture, languages: wanted).filter { $0.confidence >= 0.3 }.map(\.text).prefix(60).map { $0 }
+        #else
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -56,7 +64,7 @@ public enum SharedPhotoPlaceChooser {
             if !wanted.isEmpty { request.recognitionLanguages = wanted }
         }
         try VNImageRequestHandler(data: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first }.filter { $0.confidence >= 0.3 }.map(\.string).prefix(60).map { $0 }
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first }.filter { $0.confidence >= 0.3 }.map(\.string).prefix(60).map { $0 }        #endif
     }
 }
 
@@ -98,6 +106,6 @@ struct SharedPhotoReadings: Codable {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
         guard let data = try? JSONEncoder().encode(self) else { return }
-        try? data.write(to: url, options: .atomic)
+        try? ReplaceableFile.write(data, to: url)
     }
 }

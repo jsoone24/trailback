@@ -1,10 +1,15 @@
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import Testing
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import JourneyCore
 
 struct RAWFormatTests {
+#if canImport(ImageIO)
     @Test func everyRAWExtensionIsOneImageIOReadsAsCameraRAW() {
         let readable = (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) }.filter { $0.conforms(to: .rawImage) }
         let tags = Set(readable.flatMap { $0.tags[.filenameExtension] ?? [] }.map { $0.lowercased() })
@@ -13,6 +18,7 @@ struct RAWFormatTests {
         #expect(common.isSubset(of: PhotoDecoder.rawExtensions))
         #expect(PhotoDecoder.rawExtensions.isSubset(of: PhotoDecoder.supportedExtensions))
     }
+#endif
 
     @Test func nikonAndSonyRAWImportReadTheirFactsAndPairWithTheirJPEG() async throws {
         // Procedural JPEG pixels under RAW names: these exercise import, metadata and pairing, not RAW decoding.

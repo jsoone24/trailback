@@ -13,8 +13,11 @@ enum ImageContainerCompleteness {
         }
     }
 
-    static func png(_ url: URL) throws {
-        let reader = try ImageContainerReader(url, format: "PNG")
+    static func png(_ url: URL) throws { try png(reader: ImageContainerReader(url, format: "PNG")) }
+    /// The same check on bytes already read (off the Mac the import reads a file once for the check, the decode and the hash).
+    static func png(_ data: Data) throws { try png(reader: ImageContainerReader(data, format: "PNG")) }
+
+    private static func png(reader: ImageContainerReader) throws {
         guard try reader.read(at: 0, count: 8) == Data([137, 80, 78, 71, 13, 10, 26, 10]) else { throw ReadError.invalid("PNG") }
         var offset: UInt64 = 8, sawData = false
         for index in 0..<1_000_000 {
@@ -35,8 +38,10 @@ enum ImageContainerCompleteness {
         throw ReadError.invalid("PNG")
     }
 
-    static func heif(_ url: URL) throws {
-        let reader = try ImageContainerReader(url, format: "HEIF")
+    static func heif(_ url: URL) throws { try heif(reader: ImageContainerReader(url, format: "HEIF")) }
+    static func heif(_ data: Data) throws { try heif(reader: ImageContainerReader(data, format: "HEIF")) }
+
+    private static func heif(reader: ImageContainerReader) throws {
         var offset: UInt64 = 0, sawType = false, boxes = 0
         while offset < reader.length {
             try Task.checkCancellation()
@@ -63,15 +68,24 @@ enum ImageContainerCompleteness {
 final class ImageContainerReader {
     private typealias ReadError = ImageContainerCompleteness.ReadError
     let length: UInt64
-    private let handle: FileHandle
+    private let handle: FileHandle?
+    private let bytes: Data?
     private let format: String
     init(_ url: URL, format: String) throws {
         self.format = format
-        handle = try FileHandle(forReadingFrom: url)
-        do { length = try handle.seekToEnd() }
-        catch { try? handle.close(); throw error }
+        bytes = nil
+        let opened = try WindowsFileGuard.readingHandle(url)
+        handle = opened
+        do { length = try opened.seekToEnd() }
+        catch { try? opened.close(); throw error }
     }
-    deinit { try? handle.close() }
+    init(_ data: Data, format: String) {
+        self.format = format
+        handle = nil
+        bytes = data
+        length = UInt64(data.count)
+    }
+    deinit { try? handle?.close() }
     func requireRange(_ offset: UInt64, _ count: UInt64) throws {
         guard offset <= length, count <= length - offset else { throw ReadError.incomplete(format) }
     }
@@ -79,8 +93,14 @@ final class ImageContainerReader {
         try Task.checkCancellation()
         guard (0...64).contains(count) else { throw ReadError.invalid(format) }
         try requireRange(offset, UInt64(count))
-        try handle.seek(toOffset: offset)
-        let data = try handle.read(upToCount: count) ?? Data()
+        let data: Data
+        if let bytes {
+            let start = bytes.startIndex + Int(offset)
+            data = Data(bytes[start..<start + count])
+        } else if let handle {
+            try handle.seek(toOffset: offset)
+            data = try handle.read(upToCount: count) ?? Data()
+        } else { throw ReadError.invalid(format) }
         guard data.count == count else { throw ReadError.incomplete(format) }
         return data
     }

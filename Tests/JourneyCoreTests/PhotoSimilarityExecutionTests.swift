@@ -3,7 +3,7 @@ import Testing
 @testable import JourneyCore
 
 struct PhotoSimilarityExecutionTests {
-    @Test func nativeCachedPreviewComparisonRecordsReceiptAndCannotReplayOrUseChangedReference() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func nativeCachedPreviewComparisonRecordsReceiptAndCannotReplayOrUseChangedReference() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let helper = PhotoSimilarityPreparationTests()
         let (library, target, reference) = try await helper.setup(fixture)
@@ -24,7 +24,7 @@ struct PhotoSimilarityExecutionTests {
         await #expect(throws: AIPhotoError.staleInput) { try await library.validatePhotoSimilarityResult(resultID: result.id) }
         #expect(try Data(contentsOf: fixture.source.appendingPathComponent(reference.filename)) == original)
     }
-    @Test func queuedNativeJobCannotRunAfterPolicyChangeAndConsentIsRequiredBeforeReservation() async throws {
+    @Test(.enabled(if: EngineAvailability.photoFeatures)) func queuedNativeJobCannotRunAfterPolicyChangeAndConsentIsRequiredBeforeReservation() async throws {
         let fixture = try ArchiveFixture(); defer { fixture.clean() }
         let helper = PhotoSimilarityPreparationTests()
         let (library, target, reference) = try await helper.setup(fixture)

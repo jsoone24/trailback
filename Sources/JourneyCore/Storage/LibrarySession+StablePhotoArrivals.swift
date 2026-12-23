@@ -34,7 +34,7 @@ extension LibrarySession {
         progress: (@Sendable (PhotoImportProgress) async -> Void)?, accessValidation: PhotoArrivalAccessValidation? = nil) async throws -> [String: FileFingerprint] {
         try validatePhotoArrivalRoot(sourceID: sourceID, root: root, approvedRoot: approvedRoot, accessValidation: accessValidation)
         guard !candidates.isEmpty else { return [:] }
-        let prefix = root.standardizedFileURL.path + "/"
+        let prefix = SafePath.prefix(of: root)
         var observed: [String: FileFingerprint] = [:]
         let width = RoutingTuning.workers
         if width > 1, candidates.count >= 128 {
@@ -105,7 +105,7 @@ extension LibrarySession {
         let archive = url.standardizedFileURL.resolvingSymlinksInPath()
         guard current == root.standardizedFileURL.resolvingSymlinksInPath(),
               current == approvedRoot.standardizedFileURL.resolvingSymlinksInPath(),
-              current != archive, !current.path.hasPrefix(archive.path + "/") else {
+              !SafePath.isSameOrInside(current, of: archive) else {
             throw LibraryError.sourceRelink(String(localized: "이 Mac에서 자동 추가를 허용한 폴더와 현재 연결이 다릅니다. 사진 폴더를 다시 확인하세요."))
         }
     }

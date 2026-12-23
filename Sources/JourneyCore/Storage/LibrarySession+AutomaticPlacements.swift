@@ -63,7 +63,7 @@ extension LibrarySession {
 
     /// Every automatic location revision of a trip, oldest first.
     public func automaticPhotoPlacementHistory(tripID: UUID) throws -> [AutomaticPhotoPlacementRevision] {
-        try database.entities(Self.automaticPlacementKind, as: AutomaticPhotoPlacementRevision.self).filter { $0.tripID == tripID }
+        try database.entities(Self.automaticPlacementKind, tripID: tripID, as: AutomaticPhotoPlacementRevision.self)
     }
 
     /// The photos the app currently places on its own, by photo, with the rule and evidence.

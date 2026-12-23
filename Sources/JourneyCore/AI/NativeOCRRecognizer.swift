@@ -1,8 +1,15 @@
 import Foundation
+#if canImport(Vision)
 import Vision
 
 /// On-device framework adapter. It never opens an endpoint or contacts Ollama.
 public enum NativeOCRRecognizer {
+    /// The languages the engine on this machine reads.
+    public static func supportedLanguages() -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        return (try? request.supportedRecognitionLanguages()) ?? []
+    }
     public static func currentConfiguration() throws -> NativeOCRConfiguration {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -88,3 +95,44 @@ private final class NativeOCRWorker: @unchecked Sendable {
         return try NativeOCRReading(imageSHA256: AIContentDigest.sha256(image), configuration: configuration, observations: observations, omittedCount: omitted, failure: nil)
     }
 }
+#else
+
+/// Off the Mac: the registered `TextRecognitionEngine` with the same limits as Vision's reading.
+/// Without an engine, text recognition reports itself unavailable.
+public enum NativeOCRRecognizer {
+    /// The languages the engine on this machine reads (Tesseract: the traineddata installed; Windows: the language packs).
+    public static func supportedLanguages() -> [String] { TextRecognitionEngines.current?.supportedLanguages() ?? [] }
+    public static func currentConfiguration() throws -> NativeOCRConfiguration {
+        guard let engine = TextRecognitionEngines.current else {
+            throw NativeOCRError.unavailable(String(localized: "지원되는 문자 인식 언어를 찾지 못했습니다."))
+        }
+        let selected = ["ko-KR", "en-US"].filter(engine.supportedLanguages().contains)
+        guard !selected.isEmpty else { throw NativeOCRError.unavailable(String(localized: "지원되는 문자 인식 언어를 찾지 못했습니다.")) }
+        return try NativeOCRConfiguration(revision: engine.revision, languages: selected)
+    }
+
+    static func recognize(_ image: Data, configuration: NativeOCRConfiguration) async throws -> NativeOCRReading {
+        guard !image.isEmpty, image.count <= 2 * 1024 * 1024 else { throw NativeOCRError.invalidInput }
+        guard let engine = TextRecognitionEngines.current, engine.revision == configuration.revision,
+              configuration.languages.allSatisfy(engine.supportedLanguages().contains) else { throw NativeOCRError.invalidInput }
+        try Task.checkCancellation()
+        guard let picture = RasterOps.upright(image) else { throw NativeOCRError.invalidInput }
+        let readings: [RecognizedTextLine]
+        do { readings = try engine.recognize(picture, languages: configuration.languages) }
+        catch {
+            try Task.checkCancellation()
+            throw NativeOCRError.unavailable(String(localized: "문자 인식 엔진의 처리를 마치지 못했습니다."))
+        }
+        try Task.checkCancellation()
+        var observations: [NativeOCRObservation] = [], omitted = max(0, readings.count - NativeOCRConfiguration.maximumObservations), bytes = 0
+        for (order, value) in readings.prefix(NativeOCRConfiguration.maximumObservations).enumerated() {
+            guard value.height >= Double(NativeOCRConfiguration.minimumTextHeight),
+                  bytes + value.text.utf8.count <= NativeOCRConfiguration.maximumTextBytes,
+                  let bounded = try? NativeOCRObservation(order: order, text: value.text, confidence: value.confidence,
+                    x: value.x, y: value.y, width: value.width, height: value.height) else { omitted += 1; continue }
+            observations.append(bounded); bytes += value.text.utf8.count
+        }
+        return try NativeOCRReading(imageSHA256: AIContentDigest.sha256(image), configuration: configuration, observations: observations, omittedCount: omitted, failure: nil)
+    }
+}
+#endif

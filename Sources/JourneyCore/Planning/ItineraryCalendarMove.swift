@@ -26,7 +26,7 @@ public struct ItineraryCalendarMove: Identifiable, Sendable {
         }
         var sourceCalendar = Calendar(identifier: .gregorian); sourceCalendar.timeZone = sourceZone
         var targetCalendar = Calendar(identifier: .gregorian); targetCalendar.timeZone = targetZone
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
+        let formatter = ZoneFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = sourceCalendar; formatter.timeZone = sourceZone; formatter.dateFormat = "yyyy-MM-dd"
         source = saved; destination = workspace.tripRevision
         entries = saved.items.map { item in
@@ -52,7 +52,7 @@ public struct ItineraryCalendarMove: Identifiable, Sendable {
                           let shifted = utcCalendar.date(byAdding: .day, value: offset, to: try CivilDay.interval(targetDay.id, zoneID: "UTC").start) else {
                         throw ItineraryError.invalid(String(localized: "종료 날짜를 새 여행에 옮길 수 없습니다. 일정 시간을 먼저 확인하세요."))
                     }
-                    let endKeyFormatter = DateFormatter(); endKeyFormatter.locale = Locale(identifier: "en_US_POSIX")
+                    let endKeyFormatter = ZoneFormatter(); endKeyFormatter.locale = Locale(identifier: "en_US_POSIX")
                     endKeyFormatter.calendar = utcCalendar; endKeyFormatter.timeZone = .gmt; endKeyFormatter.dateFormat = "yyyy-MM-dd"
                     let targetEndKey = endKeyFormatter.string(from: shifted)
                     draft.start = try Self.moveClock(start, sourceKey: item.draft.day, targetKey: targetDay.id,

@@ -32,6 +32,7 @@ struct PhotoSimilarityPrivacyTests {
         let remote = try request(endpoint:"https://example.invalid/image-feature-print")
         #expect(throws:AIPrivacyError.remoteUnderLocal) { try AIPrivacyGate.authorize(policy:.local,request:remote) }
     }
+#if canImport(Vision)
     @Test func nativeConfigurationBindsRevisionOperatingSystemAndRejectsForgedIdentity() throws {
         let configuration = try NativePhotoSimilarityConfiguration.current()
         #expect(configuration.revision == 2 && !configuration.operatingSystem.isEmpty)
@@ -43,4 +44,5 @@ struct PhotoSimilarityPrivacyTests {
         json["fingerprint"] = String(repeating:"0",count:64)
         #expect(throws:(any Error).self) { try JSONDecoder().decode(NativePhotoSimilarityConfiguration.self,from:JSONSerialization.data(withJSONObject:json)) }
     }
+#endif
 }

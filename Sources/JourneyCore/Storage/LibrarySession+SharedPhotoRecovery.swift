@@ -89,7 +89,7 @@ extension LibrarySession {
 
     /// Every estimate record of a trip, oldest first.
     public func sharedPhotoEstimateHistory(tripID: UUID) throws -> [SharedPhotoEstimateRevision] {
-        try database.entities(Self.sharedPhotoEstimateKind, as: SharedPhotoEstimateRevision.self).filter { $0.tripID == tripID }
+        try database.entities(Self.sharedPhotoEstimateKind, tripID: tripID, as: SharedPhotoEstimateRevision.self)
     }
 
     /// The latest record of each received photo of a trip, placed or not.

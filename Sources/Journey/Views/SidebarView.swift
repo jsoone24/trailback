@@ -91,11 +91,8 @@ struct SidebarView: View {
 
     /// "3.2–3.11 · 10일 · 1,200장", with the dates read as the trip editor and the window read them.
     private func tripLine(_ trip: TravelTrip) -> String {
-        let zones = store.periodZones(for: trip) ?? (trip.timeZoneID, trip.timeZoneID)
-        var parts = [RecallText.shortPeriod(trip.start, startZone: zones.start, trip.end, endZone: zones.end)]
-        if let days = TripStatistics.dayCount(start: trip.start, startZoneID: zones.start, end: trip.end, endZoneID: zones.end) { parts.append(AppLanguage.days(days)) }
-        parts.append(AppLanguage.photos(TripStatistics.grouped(trip.photoIDs.count)))
-        return parts.joined(separator: " · ")
+        // The words every screen names a trip by (TripHeaderText).
+        TripHeaderText.listLine(trip, zones: store.periodZones(for: trip))
     }
 
     @ViewBuilder private var sources: some View {

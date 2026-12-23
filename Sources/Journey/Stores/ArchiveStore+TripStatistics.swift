@@ -28,32 +28,19 @@ extension ArchiveStore {
         itinerary.statisticsKey = key
         itinerary.statisticsTask?.cancel()
         let hidden = hiddenOffRoutePhotoIDs
-        let photos = workspace.photos.filter { !hidden.contains($0.id) }
-        let saved = savedHopModes(workspace)
-        let infersFlights = !workspace.unusedModes.contains(.flight), grounded = workspace.flightlessDays
+        let reviews = workspace.analysis.map { itineraryReviews(analysisID: $0.id) } ?? [:]
         let placements = itineraryDayPlacements
         // The airports the trip map draws its flights with, so the distances count the same lines.
         let airports = recallAirportCatalog?.flightAirports
         let tripID = workspace.revision.trip.id
         itinerary.statisticsTask = Task { [weak self] in
+            // Made by the core's rules, as on every screen (TripStatistics(workspace:)).
             let statistics = await Task.detached(priority: .utility) {
-                TripStatistics(photos: photos, days: days, savedModes: saved, infersFlights: infersFlights, grounded: grounded, placements: placements,
-                               airports: airports)
+                TripStatistics(workspace: workspace, days: days, reviews: reviews, hidden: hidden, placements: placements, airports: airports)
             }.value
             guard let self, !Task.isCancelled, self.itinerary.statisticsKey == key else { return }
             self.itinerary.statistics = statistics
             self.itinerary.statisticsTripID = tripID
-        }
-    }
-
-    /// The analysis's hops with the mode the owner saved for them, in force now.
-    private func savedHopModes(_ workspace: TripWorkspace) -> [TripStatistics.SavedMode] {
-        guard let analysis = workspace.analysis else { return [] }
-        let reviews = itineraryReviews(analysisID: analysis.id)
-        return analysis.movements.compactMap { movement in
-            guard movement.end >= movement.start, let own = reviews[movement.id],
-                  let mode = HopModeHistory(reviews: own, candidateID: movement.id, analysisID: analysis.id).current else { return nil }
-            return .init(interval: DateInterval(start: movement.start, end: movement.end), mode: mode)
         }
     }
 

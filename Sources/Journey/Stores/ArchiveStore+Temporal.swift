@@ -26,14 +26,9 @@ extension ArchiveStore {
     }
     var selectedMapLocation: GeoCoordinate? { selectedPhotoMapPosition?.coordinate }
     var selectedMapLocationBasis: String {
-        switch selectedPhotoMapPosition?.basis {
-        case .proposal: String(localized: "앱이 추정한 위치")
-        case .humanAnchor: String(localized: "직접 고른 위치")
-        case .reviewedEstimate: selectedPhoto.flatMap { snapshot?.temporal.locationRevision(for: $0.id)?.manualAnchor?.isEstimate } == true
-            ? String(localized: "바뀐 시간에 맞춰 짐작한 위치") : String(localized: "앞뒤 위치로 추정한 위치")
-        case .embedded: String(localized: "사진에 기록된 GPS")
-        case .unknown, nil: String(localized: "위치 정보 없음")
-        }
+        // The core's words (`PhotoInfoText.positionBasis`).
+        PhotoInfoText.positionBasis(selectedPhotoMapPosition?.basis,
+            anchorIsEstimate: selectedPhoto.flatMap { snapshot?.temporal.locationRevision(for: $0.id)?.manualAnchor?.isEstimate } == true)
     }
 
     func saveClock(photoIDs: [UUID], parameters: ClockParameters?, reason: String, onSaved: (@MainActor () -> Void)? = nil) {

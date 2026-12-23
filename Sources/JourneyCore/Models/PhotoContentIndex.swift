@@ -14,6 +14,7 @@ public struct PhotoContentIndex: Equatable, Sendable {
         self.historyUnavailable = historyUnavailable
     }
 
+    public var documents: [PhotoContentDocument] { Array(byPhotoID.values) }
     public func document(for photoID: UUID) -> PhotoContentDocument? { byPhotoID[photoID] }
     public func matches(photoID: UUID, query: String) -> Bool { byPhotoID[photoID]?.matches(query) == true }
 }

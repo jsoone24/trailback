@@ -1,4 +1,3 @@
-import Compression
 import Foundation
 
 /// The packed form of a fetched road area in the road cache (`network_packed`): the raw bytes
@@ -20,8 +19,7 @@ enum RoadAreaPacking {
         var packed = Data(count: capacity)
         let written = packed.withUnsafeMutableBytes { target in
             raw.withUnsafeBytes { source in
-                compression_encode_buffer(target.bindMemory(to: UInt8.self).baseAddress!, capacity,
-                    source.bindMemory(to: UInt8.self).baseAddress!, raw.count, nil, COMPRESSION_LZFSE)
+                BlockCompression.encode(source, into: target, .lzfse)
             }
         }
         guard written > 0, written < raw.count else { return nil }
@@ -38,8 +36,7 @@ enum RoadAreaPacking {
         var raw = Data(count: capacity)
         let written = raw.withUnsafeMutableBytes { target in
             packed.withUnsafeBytes { source in
-                compression_decode_buffer(target.bindMemory(to: UInt8.self).baseAddress!, capacity,
-                    source.bindMemory(to: UInt8.self).baseAddress!, packed.count, nil, COMPRESSION_LZFSE)
+                BlockCompression.decode(source, into: target, .lzfse)
             }
         }
         guard written == rawSize else { return nil }

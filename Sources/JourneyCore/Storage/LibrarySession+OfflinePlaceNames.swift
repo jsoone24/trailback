@@ -47,6 +47,10 @@ public struct OfflinePlaceNameSet: Identifiable, Codable, Equatable, Sendable {
     public init(id: UUID = UUID(), tripID: UUID, storeBuildID: String, names: [String: Entry]) {
         self.id = id; self.tripID = tripID; self.storeBuildID = storeBuildID; self.version = Self.version; self.names = names
     }
+    /// A record as stored (its own version), for the hand reader.
+    init(id: UUID, tripID: UUID, storeBuildID: String, version: Int, names: [String: Entry]) {
+        self.id = id; self.tripID = tripID; self.storeBuildID = storeBuildID; self.version = version; self.names = names
+    }
 
     /// About 100 m: photos of one spot share a name. "%.3f,%.3f" of latitude and longitude.
     public static func key(_ coordinate: GeoCoordinate) -> String {
@@ -77,7 +81,7 @@ public struct OfflinePlaceNameSet: Identifiable, Codable, Equatable, Sendable {
 extension LibrarySession {
     /// The names the last calculation kept for a trip; nil before one ran with the place store.
     public func offlinePlaceNames(tripID: UUID) throws -> OfflinePlaceNameSet? {
-        try database.entities("offlinePlaceNames", as: OfflinePlaceNameSet.self).last { $0.tripID == tripID }
+        try database.lastEntity("offlinePlaceNames", tripID: tripID, as: OfflinePlaceNameSet.self)
     }
 
     /// Every trip's kept names in one table, a later trip's name winning on a spot two trips share.
@@ -94,10 +98,13 @@ extension LibrarySession {
     /// name it had, and nothing throws.
     @discardableResult public func nameOfflinePlaces(tripID: UUID, places: OfflinePlaceStore?, extra: [GeoCoordinate] = [],
                                                      progress: (@Sendable (Int, Int) -> Void)? = nil) throws -> OfflinePlaceNameSet? {
+        var trace = SnapshotStepTrace("placenames")
         let previous = try offlinePlaceNames(tripID: tripID)
         guard let places else { return previous }
         let workspace = try tripWorkspace(tripID: tripID)
+        trace.step("kept names, workspace")
         let spots = Self.placeNameSpots(workspace, extra: extra)
+        trace.step("spots \(spots.count)")
         var found: [String: OfflinePlaceNameSet.Entry] = [:], answered = Set<String>()
         var done = 0
         progress?(0, spots.count)
@@ -112,6 +119,7 @@ extension LibrarySession {
                 })
             }
         }
+        trace.step("store asked (\(chunks.count) chunks)")
         for (chunk, names) in zip(chunks, asked.answers) {
             for name in names {
                 answered.insert(name.key)

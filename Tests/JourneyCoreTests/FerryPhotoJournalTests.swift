@@ -1,9 +1,15 @@
 import Foundation
 import Testing
 @testable import JourneyCore
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 
 struct FerryPhotoJournalTests {
     private func setup(_ fixture: ArchiveFixture) async throws -> (LibrarySession, UUID, UUID, TripWorkspace, [TrackObservation]) {

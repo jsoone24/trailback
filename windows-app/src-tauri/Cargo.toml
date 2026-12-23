@@ -1,0 +1,39 @@
+[package]
+name = "trailback"
+version = "0.1.0"
+description = "Trailback for Windows"
+authors = ["Jongsoo Han"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "trailback_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Same versions the lock already holds through Tauri, so nothing new is built.
+webview2-com = "0.39"
+windows = "0.62"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+[features]
+# Scripted installer run: lets TRAILBACK_TEST_SAVE_PATH stand in for the save dialog. Off by default.
+e2e-hooks = []

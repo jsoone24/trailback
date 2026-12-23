@@ -25,7 +25,7 @@ import Testing
         #expect(found.store == nil && found.block == nil)
     }
 
-    @Test func aRefusedDriveIsDeniedAndTheNextLocationIsStillTried() async throws {
+    @Test(.enabled(if: getuid() != 0, "root ignores file modes")) func aRefusedDriveIsDeniedAndTheNextLocationIsStillTried() async throws {
         let refused = try file(mode: 0); defer { try? FileManager.default.removeItem(at: refused) }
         let good = try file(); defer { try? FileManager.default.removeItem(at: good) }
         let queues = UUID().uuidString
@@ -47,12 +47,10 @@ import Testing
         let gate = DispatchSemaphore(value: 0)
         defer { gate.signal() }
         let queues = UUID().uuidString
-        let clock = ContinuousClock()
-        let start = clock.now
         let stuck = await OfflineStoreAccess.resolve(patience: .milliseconds(150), queues: queues, locations: { [url] }, open: { _ -> Int in gate.wait(); return 7 })
-        // The gate stays shut until below, so returning at all means the run did not wait on the drive;
-        // the bound only guards against a hang (a loaded test run can resume the caller late).
-        #expect(stuck.store == nil && stuck.block == .pending && clock.now - start < .seconds(60))
+        // The gate stays shut until below, so returning at all means the run did not wait on the drive
+        // (a hang would stall the test itself); no wall-clock bound, which a loaded machine would break.
+        #expect(stuck.store == nil && stuck.block == .pending)
         // Asked again while the first is still held: it does not wait on a second thread either.
         let again = await OfflineStoreAccess.resolve(patience: .milliseconds(150), queues: queues, locations: { [url] }, open: { _ in 8 })
         #expect(again.store == nil && again.block == .pending)
@@ -114,7 +112,7 @@ import Testing
         #expect(OfflineStoreAccess.drive(of: URL(fileURLWithPath: "/Users/someone/Library/roads.sqlite")) == "startup")
     }
 
-    @Test func theMapSourceStartsAtOnceWithTheReasonWhenItsStoreIsRefused() async throws {
+    @Test(.enabled(if: getuid() != 0, "root ignores file modes")) func theMapSourceStartsAtOnceWithTheReasonWhenItsStoreIsRefused() async throws {
         let refused = try file(mode: 0); defer { try? FileManager.default.removeItem(at: refused) }
         let suite = "store-access-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -136,7 +134,7 @@ import Testing
 
     /// A launch told to go without the stores knows none: the one chosen in Settings is not asked about,
     /// so there is neither a store nor a reason for its absence, and Settings stay as they were.
-    @Test func aLaunchWithoutTheStoresHasNoStoreAndNoBlockAndLeavesSettingsAlone() async throws {
+    @Test(.enabled(if: getuid() != 0, "root ignores file modes")) func aLaunchWithoutTheStoresHasNoStoreAndNoBlockAndLeavesSettingsAlone() async throws {
         let refused = try file(mode: 0); defer { try? FileManager.default.removeItem(at: refused) }
         let suite = "store-access-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

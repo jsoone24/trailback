@@ -3,7 +3,7 @@ import Foundation
 public struct TripWorkspace: Equatable, Sendable {
     public let revision: TripRevision
     public let analysis: TripAnalysis?
-    public let isAnalysisStale: Bool
+    public var isAnalysisStale: Bool
     public let observations: [TrackObservation]
     public let photos: [TripPhotoMoment]
     public let photoNeighborIDs: [UUID: [UUID]]

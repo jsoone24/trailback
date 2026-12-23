@@ -536,13 +536,8 @@ extension ArchiveStore {
     /// one the directions left unconnected (`unconnected`).
     static func hopRow(current: TravelMode?, drawn: TravelMode?, shown: (mode: TravelMode, look: RecallHopLook)?,
                        guess: TravelMode?, unconnected: Bool) -> (mode: TravelMode, look: RecallHopLook) {
-        let mode = current ?? shown?.mode ?? guess ?? .unknown
-        let look: RecallHopLook
-        if unconnected { look = .unknown }
-        else if let shown, current == nil || current == shown.mode { look = shown.look }
-        else if current != nil, current == drawn { look = .inferred }
-        else { look = .unknown }
-        return (mode, look)
+        // The core's rule, as on every screen (`RecallHopRead.row`).
+        RecallHopRead.row(current: current, drawn: drawn, shown: shown, guess: guess, unconnected: unconnected)
     }
 
     /// How far the road the map draws over a move for `mode` (a walk, a ride by road or a bicycle) runs,

@@ -23,10 +23,7 @@ final class AppleRecallDirections {
     /// Choosing the mode in the row still saves it and searches for its road.
     func rowGuess(_ request: RecallOnlineRoadPlan.Request) -> TravelMode? { rowGuess(request.mode) }
     /// The same for any first guess: a hop the plan left open, guessed from its move's alternatives.
-    func rowGuess(_ mode: TravelMode?) -> TravelMode? {
-        guard let mode, mode != .unknown, ![.walking, .road, .cycling].contains(mode) else { return nil }
-        return mode
-    }
+    func rowGuess(_ mode: TravelMode?) -> TravelMode? { RecallHopRead.guess(mode) }
     /// Whether anything is drawn for the open trip: a train, flight, ferry or 기타 move.
     private var isActive: Bool { plan?.requests.contains(where: isLocal) == true }
     private(set) var plan: RecallOnlineRoadPlan?
@@ -479,22 +476,11 @@ final class AppleRecallDirections {
             let id = "\(request.id):\(mode.rawValue):local"
             guard !Task.isCancelled, runToken == token else { return false }
             if finished.contains(id) { return true }
-            let geometry: [GeoCoordinate]?
-            if mode == .ferry, let first = request.points.first?.coordinate {
-                // A boat goes where its photos were taken: a harbour cruise is a loop, not a straight line.
-                let points = request.points.map(\.coordinate)
-                geometry = zip(points, points.dropFirst()).reduce([first]) { $0 + RecallConnectorBuilder.path($1.0, $1.1).dropFirst() }
-            } else if mode != .rail, let first = request.points.first?.coordinate, let last = request.points.last?.coordinate {
-                geometry = RecallConnectorBuilder.path(first, last)
-            } else { geometry = await railRoute?(request) }
+            // The same rules every screen draws with (RecallLocalLines).
+            let geometry = mode == .rail ? await railRoute?(request) : RecallLocalLines.geometry(request, mode: mode)
             guard runToken == token else { return false }
             if let geometry, geometry.count >= 2 {
-                let points = geometry.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-                let line = AppleRecallRouteLine(id: id, requestID: request.id, movementID: request.movementID, mode: mode,
-                    start: request.start, end: request.end, geometry: geometry,
-                    polyline: MKPolyline(coordinates: points, count: points.count), expectedTravelTime: 0,
-                    provider: mode == .rail ? .openStreetMap : nil)
-                successful[id] = line; publish(request)
+                successful[id] = AppleRecallRouteLine(RecallLocalLines.line(request, mode: mode, geometry: geometry)); publish(request)
             } else if let next = RecallDirectionsQueue.fallbackMode(after: mode, cause: mode == .rail ? .noRailway : .noPosition, chosen: chosen) {
                 // An inferred train with no railway under it stays the photo-order line, read as the mode it falls back to.
                 fallbackModes[request.id] = next
@@ -511,83 +497,33 @@ final class AppleRecallDirections {
         return true
     }
 
-    /// A 기타 move's one line: a straight connection between its two ends, never bowed however far apart they
-    /// are (a move the owner named is no flight), with the mode `.unknown` and no provider. Nil without two ends.
+    /// A 기타 move's one line (`RecallLocalLines.otherLine`).
     static func otherLine(_ request: RecallOnlineRoadPlan.Request, id: String) -> AppleRecallRouteLine? {
-        guard request.isOther, let first = request.points.first?.coordinate, let last = request.points.last?.coordinate else { return nil }
-        let geometry = [first, last]
-        let points = geometry.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-        return AppleRecallRouteLine(id: id, requestID: request.id, movementID: request.movementID, mode: .unknown,
-            start: request.start, end: request.end, geometry: geometry,
-            polyline: MKPolyline(coordinates: points, count: points.count), expectedTravelTime: 0, provider: nil)
+        RecallLocalLines.otherLine(request, id: id).map(AppleRecallRouteLine.init)
     }
 
-    /// Consecutive legs of one request drawn alike, meeting at the same point, become one line. A
-    /// whole trip holds thousands of legs, and the map stays quick with fewer overlays. The joined
-    /// line keeps its first leg's id.
+    /// Consecutive legs of one request drawn alike, meeting at the same point, become one line (`RecallLocalLines.joined`).
     static func joined(_ legs: [AppleRecallRouteLine?]) -> [AppleRecallRouteLine] {
-        var result: [AppleRecallRouteLine] = [], run: [AppleRecallRouteLine] = []
-        func close() {
-            defer { run = [] }
-            guard let first = run.first, let last = run.last else { return }
-            guard run.count > 1 else { result.append(first); return }
-            let geometry = run.dropFirst().reduce(first.geometry) { $0 + $1.geometry.dropFirst() }
-            let points = geometry.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-            result.append(AppleRecallRouteLine(id: first.id, requestID: first.requestID, movementID: first.movementID, mode: first.mode,
-                start: first.start, end: last.end, geometry: geometry, polyline: MKPolyline(coordinates: points, count: points.count),
-                expectedTravelTime: run.reduce(0) { $0 + $1.expectedTravelTime }, provider: first.provider))
-        }
-        for leg in legs {
-            guard let leg else { close(); continue }
-            if let previous = run.last, previous.mode != leg.mode || previous.provider != leg.provider
-                || !(previous.geometry.last.flatMap { end in leg.geometry.first.map { GeoMath.distance(end, $0) <= 30 } } ?? false) { close() }
-            run.append(leg)
-        }
-        close()
-        return result
+        RecallLocalLines.joined(legs.map { $0?.local }).map(AppleRecallRouteLine.init)
     }
 
-    /// The longest wait between one flight the owner chose landing and the next leaving for the two to be
-    /// one flight: the connector builder's wait for a flight's own leg (`RecallConnectorBuilder.legDwell`).
-    static let flightJoinSeconds: TimeInterval = 10 * 60
+    static let flightJoinSeconds = RecallLocalLines.flightJoinSeconds
 
-    /// The flight lines among `lines` in runs that meet: each leaves no later than `flightJoinSeconds` after
-    /// the run before it landed. A move between two chosen flights that no line draws is inside its run.
-    /// Only lines `chosen` accepts take part: a flight the app guessed is never joined to another.
+    /// The flight lines among `lines` in runs that meet (`RecallLocalLines.flightRuns`).
     static func flightRuns(_ lines: [AppleRecallRouteLine], chosen: (AppleRecallRouteLine) -> Bool = { _ in true }) -> [[AppleRecallRouteLine]] {
-        var runs: [[AppleRecallRouteLine]] = [], landed = Date.distantPast
-        for line in lines.filter({ $0.mode == .flight && $0.end > $0.start && chosen($0) }).sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
-            if !runs.isEmpty, line.start.timeIntervalSince(landed) <= flightJoinSeconds {
-                runs[runs.count - 1].append(line); landed = max(landed, line.end)
-            } else {
-                runs.append([line]); landed = line.end
-            }
-        }
-        return runs
+        let byID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return RecallLocalLines.flightRuns(lines.map(\.local), chosen: { byID[$0.id].map(chosen) ?? false })
+            .map { run in run.map { byID[$0.id] ?? AppleRecallRouteLine($0) } }
     }
 
-    /// `lines` with each run of flights the owner chose that meet (`flightRuns`) drawn as one flight: one
-    /// smoothed great-circle line from the first position on the ground to the last, through the readings of
-    /// its moves (`points`) that an airliner could have flown through, still a flight's dashed curve. It
-    /// spans the run's whole time, so the move between two of them is part of it. Other lines stay as they are.
+    /// `lines` with each run of flights the owner chose that meet drawn as one flight (`RecallLocalLines.joiningFlights`).
     static func joiningFlights(_ lines: [AppleRecallRouteLine], chosen: (AppleRecallRouteLine) -> Bool = { _ in true },
                                points: (AppleRecallRouteLine) -> [RecallConnectorBuilder.Point]) -> [AppleRecallRouteLine] {
-        let runs = flightRuns(lines, chosen: chosen).filter { $0.count > 1 }
-        guard !runs.isEmpty else { return lines }
-        let joined = Set(runs.flatMap { $0.map(\.id) })
-        let flights = runs.map { run -> AppleRecallRouteLine in
-            var seen = Set<String>()
-            let readings = run.flatMap(points).filter {
-                seen.insert("\($0.time.timeIntervalSince1970)|\($0.coordinate.latitude)|\($0.coordinate.longitude)").inserted
-            }
-            let geometry = RecallConnectorBuilder.flightGeometry(through: readings)
-            let coordinates = geometry.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-            let first = run[0], last = run.max { $0.end < $1.end } ?? first
-            return AppleRecallRouteLine(id: "\(first.id)+\(last.id)", requestID: first.requestID, movementID: first.movementID, mode: .flight,
-                start: first.start, end: last.end, geometry: geometry, polyline: MKPolyline(coordinates: coordinates, count: coordinates.count),
-                expectedTravelTime: 0, provider: nil)
-        }
-        return (lines.filter { !joined.contains($0.id) } + flights).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+        let byID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let result = RecallLocalLines.joiningFlights(lines.map(\.local), chosen: { byID[$0.id].map(chosen) ?? false },
+                                                     points: { line in byID[line.id].map(points) ?? [] })
+        // Lines left as they were keep their own overlay.
+        return result.map { line in byID[line.id].flatMap { $0.local == line ? $0 : nil } ?? AppleRecallRouteLine(line) }
     }
 
     /// Whether the owner chose 비행기 for the move `line` draws: saved on the move, or picked and not yet saved.
@@ -600,12 +536,7 @@ final class AppleRecallDirections {
     /// `joiningFlights` for this trip's lines, through the readings of each line's request.
     func joiningFlights(_ lines: [AppleRecallRouteLine]) -> [AppleRecallRouteLine] {
         Self.joiningFlights(lines, chosen: chosenFlight) { line in
-            let timed = (self.requestIndex[line.requestID]?.points ?? []).compactMap { point in
-                point.time.map { RecallConnectorBuilder.Point(time: $0, coordinate: point.coordinate) }
-            }
-            if timed.count >= 2 { return timed }
-            guard let first = line.geometry.first, let last = line.geometry.last else { return [] }
-            return [.init(time: line.start, coordinate: first), .init(time: line.end, coordinate: last)]
+            RecallLocalLines.readings(of: line.local, request: self.requestIndex[line.requestID])
         }
     }
 

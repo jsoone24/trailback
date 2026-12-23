@@ -1,9 +1,17 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(MapKit)
 import MapKit
+#endif
 import Testing
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 @testable import Journey
 @testable import JourneyCore
 
@@ -79,8 +87,10 @@ import UniformTypeIdentifiers
         #expect(ArchiveStore.hopModeActionName(.walking) == "이동 수단 변경" && ArchiveStore.hopModeActionName(.unknown) == "기타 이동 수단"
             && ArchiveStore.hopModeActionName(nil) == "모름으로 두기")
         func current() -> TravelMode? { store.hopModeHistory(movementID: movement.id)?.current }
+        // The row shows the choice at once; the save behind it can wait for other library work when the whole
+        // suite runs, so the wait is long and ends only once the save is done.
         func settle(_ done: () -> Bool) async throws {
-            for _ in 0..<400 where !done() || store.hopModeSaves.saving(movement.id) != nil { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<12000 where !done() || store.hopModeSaves.saving(movement.id) != nil { try await Task.sleep(for: .milliseconds(10)) }
         }
         let undo = UndoManager()
         undo.groupsByEvent = false
@@ -88,8 +98,12 @@ import UniformTypeIdentifiers
         store.chooseHopMode(nil, movementID: movement.id, request: nil, undoManager: undo)
         undo.endUndoGrouping()
         #expect(undo.canUndo && undo.undoActionName == "모름으로 두기")
-        try await settle { current() == nil }
-        #expect(current() == nil && store.status == "이 이동을 모름으로 두었습니다")
+        // The line can be replaced by another message a moment later when the suite runs in parallel, so the
+        // first time it says the move was left unknown is what counts.
+        var sawStatus = false
+        try await settle { if store.status == "이 이동을 모름으로 두었습니다" { sawStatus = true }; return current() == nil && sawStatus }
+        #expect(current() == nil)
+        #expect(sawStatus, "status line: \(store.status)")
         undo.undo()
         #expect(undo.canRedo && undo.redoActionName == "모름으로 두기" && !undo.canUndo)
         try await settle { current() == .walking }

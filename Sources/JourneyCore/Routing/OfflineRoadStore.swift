@@ -1,5 +1,11 @@
 import CSQLite
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// A box in integer 1e-7 degrees.
@@ -93,10 +99,9 @@ public struct OfflineRoadStore: Sendable, Equatable {
         guard meta["format"] == "1" else { throw Unavailable.notAStore }
         guard meta["complete"] == "1" else { throw Unavailable.incomplete }
         guard let coverage = meta["coverage"].flatMap({ E7Box(values: $0, e7: true) }) else { throw Unavailable.notAStore }
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { throw Unavailable.missing }
+        guard let size = WindowsFileGuard.fileSize(atPath: url.path) else { throw Unavailable.missing }
         return OfflineRoadStore(url: url, buildID: meta["build_id"] ?? "", osmBase: meta["osm_base"] ?? "", coverage: coverage,
-            sizeBytes: Int64(info.st_size))
+            sizeBytes: size)
     }
 
     /// Whether the store holds the whole of the area: its box and each of its parts.
@@ -321,7 +326,7 @@ public struct OfflineRoadStore: Sendable, Equatable {
         init(_ url: URL) throws {
             self.url = url
             // The plain open says why a file cannot be read (absent, or not allowed by macOS).
-            let descriptor = Darwin.open(url.path, O_RDONLY)
+            let descriptor = systemOpen(url.path, O_RDONLY)
             guard descriptor >= 0 else {
                 switch errno {
                 case EPERM, EACCES: throw Unavailable.permission
@@ -329,7 +334,7 @@ public struct OfflineRoadStore: Sendable, Equatable {
                 default: throw Unavailable.io
                 }
             }
-            Darwin.close(descriptor)
+            systemClose(descriptor)
             var components = URLComponents()
             components.scheme = "file"; components.path = url.path
             components.queryItems = [URLQueryItem(name: "mode", value: "ro"), URLQueryItem(name: "immutable", value: "1")]
@@ -339,7 +344,13 @@ public struct OfflineRoadStore: Sendable, Equatable {
             try exec("PRAGMA mmap_size=0")
             // A small page cache, as in the place store: Apple's SQLite gives its cache back whenever a
             // statement ends, so a large one kept nothing and cost kernel time on every core.
+            #if canImport(Darwin)
             try exec("PRAGMA cache_size=-64")
+            #else
+            // The SQLite the app carries elsewhere keeps its cache between questions: with four pages of it the same index
+            // pages were read from the system for every question.
+            try exec("PRAGMA cache_size=-8192")
+            #endif
         }
         deinit { sqlite3_finalize(blockStatement); sqlite3_close(db) }
 
@@ -730,12 +741,25 @@ public struct OpenStreetMapAreaSource: Sendable {
 
 extension OfflineRoadStore {
     /// The stores this Mac knows of: those the build tool registered, then the one for this Mac. No drive
-    /// is searched: a store elsewhere is chosen in Settings. None in a launch that goes without the stores.
+    /// is searched on the Mac: a store elsewhere is chosen in Settings (off the Mac the local drives are looked at, below). None in a launch that goes without the stores.
     public static func knownLocations(_ defaults: UserDefaults = .standard, withoutStores: Bool = OfflineStoreAccess.launchedWithoutStores) -> [URL] {
         guard !withoutStores else { return [] }
         var paths = (defaults.stringArray(forKey: registryKey) ?? []).filter { !$0.isEmpty }
         let mac = macLocation.path
         if FileManager.default.fileExists(atPath: mac), !paths.contains(mac) { paths.append(mac) }
+        #if !canImport(Darwin)
+        // Off the Mac nothing sits at the Mac's own place, and a library copied from a Mac does not bring the store. As the
+        // place store is found, the top of each local drive and its `osm` folder are looked at when none is registered or
+        // at the system's own place: two lookups per drive, nothing listed or opened beyond them.
+        if paths.isEmpty {
+            for root in LocalVolumes.roots() {
+                for candidate in [root.appendingPathComponent(fileName), root.appendingPathComponent("osm").appendingPathComponent(fileName)]
+                    where FileManager.default.fileExists(atPath: candidate.path) {
+                    paths.append(candidate.path)
+                }
+            }
+        }
+        #endif
         var seen = Set<String>()
         return paths.filter { seen.insert($0).inserted }.map { URL(fileURLWithPath: $0) }
     }

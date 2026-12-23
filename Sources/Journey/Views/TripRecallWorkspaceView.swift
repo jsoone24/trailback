@@ -159,21 +159,10 @@ struct TripWorkspaceView: View {
     /// while the route is worked out for the trip as it is now.
     private var subtitle: String {
         guard let trip = openTrip else { return "" }
-        let zones = store.periodZones(for: trip) ?? (trip.timeZoneID, trip.timeZoneID)
-        var parts: [String] = []
-        parts.append(RecallText.period(trip.start, startZone: zones.start, trip.end, endZone: zones.end))
-        // The trip's photos, as the list of trips counts them; the last counts stay while new ones are made.
-        if let workspace = openWorkspace, let statistics = store.latestTripStatistics(for: workspace) {
-            parts.append(AppLanguage.days(statistics.dayCount))
-            parts.append(AppLanguage.photos(TripStatistics.grouped(trip.photoIDs.count), prefixed: true))
-            if workspace.analysis != nil, !workspace.isAnalysisStale, let distance = TripStatistics.distanceText(statistics.meters) {
-                parts.append(String(localized: "이동 \(String(describing: distance))"))
-            }
-        } else if let days = TripStatistics.dayCount(start: trip.start, startZoneID: zones.start, end: trip.end, endZoneID: zones.end) {
-            parts.append(AppLanguage.days(days))
-            parts.append(AppLanguage.photos(TripStatistics.grouped(trip.photoIDs.count), prefixed: true))
-        }
-        return parts.joined(separator: " · ")
+        // The words every screen heads a trip with (TripHeaderText).
+        let workspace = openWorkspace
+        return TripHeaderText.subtitle(trip, zones: store.periodZones(for: trip), statistics: workspace.flatMap { store.latestTripStatistics(for: $0) },
+                                       routeCurrent: workspace.map { $0.analysis != nil && !$0.isAnalysisStale } ?? false)
     }
 
     /// The trip's actions, then the photo information panel's button at the trailing end, the way the
@@ -263,21 +252,9 @@ struct TripWorkspaceView: View {
         }
     }
 
-    private var mapDataTitle: String {
-        guard let estimate = store.mapDataEstimate else { return "" }
-        return String(localized: "지도 \(String(describing: estimate.networkAreas))곳을 공개 서버에서 받을까요?")
-    }
-    /// "거리 12곳 · 철도·주요 도로 5곳 · 페리 2곳 · 약 48 MB · 약 4분"
-    private var mapDataMessage: String {
-        guard let estimate = store.mapDataEstimate else { return "" }
-        var kinds: [String] = []
-        if estimate.streets > 0 { kinds.append(String(localized: "거리 \(String(describing: estimate.streets))곳")) }
-        if estimate.main > 0 { kinds.append(String(localized: "철도·주요 도로 \(String(describing: estimate.main))곳")) }
-        if estimate.ferries > 0 { kinds.append(String(localized: "페리 \(String(describing: estimate.ferries))곳")) }
-        let megabytes = max(1, Int((Double(estimate.bytes) / 1_000_000).rounded()))
-        let minutes = max(1, Int((estimate.seconds / 60).rounded(.up)))
-        return kinds.joined(separator: " · ") + " · " + String(localized: "약 \(String(describing: megabytes)) MB · 약 \(String(describing: minutes))분\n걷기 경로를 정확히 맞추는 거리 지도부터 받습니다. 받은 지도는 보관함에 남아 다시 받지 않습니다. 경로 주변 지역의 범위만 OpenStreetMap 서버에 보냅니다.")
-    }
+    private var mapDataTitle: String { store.mapDataEstimate?.questionTitle ?? "" }
+    /// "거리 12곳 · 철도·주요 도로 5곳 · 페리 2곳 · 약 48 MB · 약 4분" (the core's words).
+    private var mapDataMessage: String { store.mapDataEstimate?.questionMessage ?? "" }
 
     /// While the roads are still being matched this is 멈추기, as the 여행 menu's item is; pressing 경로
     /// 다시 찾기 afterwards keeps the roads already matched. Off only while other work holds the library.

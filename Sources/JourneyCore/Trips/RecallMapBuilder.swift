@@ -46,7 +46,7 @@ public enum RecallMapBuilder {
         let width = routes.count < Self.minimumParallelRoutes ? 1 : max(1, workers)
         let part = max(Self.minimumParallelRoutes / 4, routes.count / (width * 4) + 1)
         let runs = ParallelWork.mapInOrder(Array(stride(from: 0, to: routes.count, by: part)), width: width) { start -> [Result<Drawn, any Error>] in
-            let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
+            let formatter = ZoneFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: trip.timeZoneID); formatter.dateFormat = "yyyy-MM-dd"
             var drawn: [Result<Drawn, any Error>] = []
             for route in routes[start..<min(start + part, routes.count)] {
@@ -86,7 +86,7 @@ public enum RecallMapBuilder {
     static let minimumParallelRoutes = 32
 
     /// One route's lines, as `build` draws them: a function of the route alone.
-    static func draw(_ route: JournalRouteSource, formatter: DateFormatter) throws -> Drawn {
+    static func draw(_ route: JournalRouteSource, formatter: ZoneFormatter) throws -> Drawn {
         var drawn = Drawn()
         guard route.start.timeIntervalSince1970.isFinite, route.end.timeIntervalSince1970.isFinite, route.end >= route.start else {
             throw LibraryError.temporal(String(localized: "검토한 경로의 시간 범위를 확인할 수 없습니다."))

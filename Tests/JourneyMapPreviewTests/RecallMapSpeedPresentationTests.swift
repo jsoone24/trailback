@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(MapKit)
 import MapKit
+#endif
 import Testing
 @testable import JourneyCore
 @testable import Journey

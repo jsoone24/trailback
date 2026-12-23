@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 public enum AIPhotoImageSource: Hashable, Sendable { case original, storedPreview }
 
@@ -91,5 +91,13 @@ public struct AIPhotoInput: Sendable {
 }
 
 enum AIContentDigest {
-    static func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    /// The lower-case hex of the SHA-256. Written without `String(format:)`: a digest of a small value is asked for
+    /// thousands of times in one call (one per photo of a day), and 32 formatted strings each made it cost more than the hash.
+    static func sha256(_ data: Data) -> String { hex(SHA256.hash(data: data)) }
+    static func hex<Bytes: Sequence>(_ bytes: Bytes) -> String where Bytes.Element == UInt8 {
+        let digits = Array("0123456789abcdef".utf8)
+        var out = [UInt8](); out.reserveCapacity(64)
+        for byte in bytes { out.append(digits[Int(byte >> 4)]); out.append(digits[Int(byte & 15)]) }
+        return String(decoding: out, as: UTF8.self)
+    }
 }

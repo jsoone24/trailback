@@ -106,6 +106,23 @@ struct OfflinePlaceNameTests {
     #expect(after.storeBuildID == newer.buildID)
   }
 
+  /// A reader keeps the footprints it unpacked for the spots before: asking every spot of a grid on one reader answers
+  /// each as a reader of its own does (the whole answer, not only the name).
+  @Test func aReaderKeepingFootprintsAnswersAsAFreshOneDoes() throws {
+    let folder = try OfflinePlaceStoreTests.folder(); defer { try? FileManager.default.removeItem(at: folder) }
+    let centre = try GeoCoordinate(latitude: 10, longitude: 20)
+    let (store, _) = try OfflinePlaceStoreTests.build(places: Self.places(around: centre), in: folder)
+    let spots = try (0..<30).flatMap { row in
+      try (0..<60).map { try GeoCoordinate(latitude: 10 + Double(row) * 0.001, longitude: 20 + Double($0) * 0.0004) }
+    }
+    let shared = try store.reader()
+    for spot in spots {
+      let kept = try shared.placeName(at: spot)
+      #expect(kept == (try store.placeName(at: spot)))
+    }
+    #expect(try spots.contains { try shared.placeName(at: $0) != nil })
+  }
+
   /// Chunks asked on connections of their own come back as asking them in turn did, stopping at the
   /// same chunk when one is not answered.
   @Test func chunksAskedTogetherAnswerAsChunksAskedInTurn() throws {

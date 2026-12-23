@@ -18,11 +18,39 @@ public enum AppIdentity {
         libraryExtensions.contains((String(name) as NSString).pathExtension.lowercased())
     }
 
-    /// The app's own folder in Caches.
-    public static var cachesFolder: URL? { cachesFolder(named: bundleID) }
+    /// The app's own folder in Caches. On Windows Foundation's Caches is the temporary folder, which Windows
+    /// and its cleaners empty: a trip's roads would then be read all over again (a minute for a long trip)
+    /// and downloaded maps lost. There the folder is kept in the user's local app data instead.
+    public static var cachesFolder: URL? {
+        #if os(Windows)
+        windowsCaches
+        #else
+        cachesFolder(named: bundleID)
+        #endif
+    }
     public static func cachesFolder(named name: String) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent(name, isDirectory: true)
+    }
+
+    #if os(Windows)
+    private static let windowsCaches: URL? = {
+        let temporary = cachesFolder(named: bundleID)
+        guard let local = ProcessInfo.processInfo.environment["LOCALAPPDATA"], !local.isEmpty else { return temporary }
+        return keptCaches(localAppData: URL(fileURLWithPath: local, isDirectory: true), temporary: temporary)
+    }()
+    #endif
+
+    /// The caches folder inside `localAppData`. What an earlier version left in `temporary` moves there once,
+    /// while the new folder does not exist; if it cannot be moved, the caches are built again.
+    static func keptCaches(localAppData: URL, temporary: URL?, fileManager: FileManager = .default) -> URL {
+        let own = localAppData.appendingPathComponent(bundleID, isDirectory: true)
+        let kept = own.appendingPathComponent("Caches", isDirectory: true)
+        if let temporary, !fileManager.fileExists(atPath: kept.path), fileManager.fileExists(atPath: temporary.path) {
+            try? fileManager.createDirectory(at: own, withIntermediateDirectories: true)
+            try? fileManager.moveItem(at: temporary, to: kept)
+        }
+        return kept
     }
 }
 

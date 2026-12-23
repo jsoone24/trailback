@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 extension LibrarySession {
     /// The street index of each area, as `network(source:)` and `StreetIndex` give it in turn (nil where
@@ -35,7 +37,9 @@ extension LibrarySession {
         try Task.checkCancellation()
         try database.execute("BEGIN DEFERRED")
         do {
+            var trace = SnapshotStepTrace("roadplan")
             let workspace = try tripWorkspace(tripID: tripID)
+            trace.step("workspace")
             try Task.checkCancellation()
             guard let analysis = workspace.analysis else { throw LibraryError.temporal(String(localized: "먼저 이동 구간을 분석하세요.")) }
             // What the trip already knows about each move: an inferred train ride, and what the photos at
@@ -43,7 +47,9 @@ extension LibrarySession {
             // On a trip the owner says had no train, only a train the owner saved for a hop is one.
             let unused = workspace.unusedModes
             let trains = Set(try recallRailLines(tripID: tripID).filter { $0.analysisID == analysis.id }.map(\.movementID))
-            let scenes = try photoScenes()
+            trace.step("rail lines")
+            let scenes = try photoScenes(ids: Set(workspace.photos.map(\.id)))
+            trace.step("photo scenes \(scenes.count)")
             // In time order, so each movement looks only at the photos near it (a large trip can hold ten thousand or more).
             let timedPhotos = workspace.photos.compactMap { photo in photo.time.map { (photo.id, $0) } }.sorted { $0.1 < $1.1 }
             /// The first photo taken after `time`, or at it when `including`.
@@ -78,8 +84,9 @@ extension LibrarySession {
                 return true
             }
             let areasKey = FileDigest.sha256(Data(streetAreas.map(\.contentDigest).sorted().joined(separator: "|").utf8))
-            let storedDistances = try database.entities(Self.streetDistancesKind, as: RecallStreetDistances.self)
-                .first { $0.tripID == tripID }
+            trace.step("street areas listed")
+            let storedDistances = try heldStreetDistances[tripID] ?? database.entities(Self.streetDistancesKind, tripID: tripID, as: RecallStreetDistances.self).first
+            trace.step("street distances read")
             let keptDistances = storedDistances.flatMap { $0.analysisID == analysis.id && $0.areasKey == areasKey ? $0 : nil }
             var streetDistances = keptDistances?.movements ?? [:]
             var streetIndexes: [UUID: RecallWaterHops.StreetIndex?] = [:]
@@ -99,6 +106,7 @@ extension LibrarySession {
             var crossingsKey: String?, crossings: [DateInterval] = []
             if !unused.contains(.ferry) {
                 let legs = try waterLegs(workspace: workspace)
+                trace.step("water legs")
                 // The ferry areas holding the legs, read only when the crossings are judged again.
                 let ferryAreas = try networkDatasets().compactMap { set -> (NetworkDataset, OpenStreetMapAreas.Box)? in
                     guard set.title.hasPrefix(Self.autoFerriesTitle), let box = OpenStreetMapAreas.Box(fileTitle: set.title),
@@ -136,8 +144,10 @@ extension LibrarySession {
                     crossings = RecallWaterHops.crossings(legs, streetMeters: heldMeters, ferryLines: ferryLines, width: RoutingTuning.workers)
                 }
             }
+            trace.step("street areas, crossings")
             // Photos taken at one place: no route between them, and the routes in and out start at its centre.
             let stays = try recallPhotoStays(workspace: workspace)
+            trace.step("stays")
             var stayOf: [UUID: Int] = [:]
             for (index, stay) in stays.enumerated() { for id in stay.photoIDs { stayOf[id] = index } }
             let partitions = try activeRecallRoutePartitions(workspace: workspace)
@@ -150,8 +160,10 @@ extension LibrarySession {
             // A 기타 move (`RecallOtherMode`) reads `.unknown`: the road plan leaves it out, as it does a saved train.
             let acceptedModes = latest.compactMapValues(RecallOtherMode.acceptedMode)
             var others = Set<UUID>()
+            trace.step("partitions, pinned, reviews")
             let selectionPlan = try recallRoadRoutingPlan(workspace: workspace, acceptedModes: acceptedModes,
                 aircraftOnGround: try aircraftOnGroundTimes(workspace: workspace))
+            trace.step("selection plan")
             let byID = Dictionary(uniqueKeysWithValues: workspace.observations.map { ($0.id, $0) })
             let constraints = try PhotoTrackRouteConstraints(observations: workspace.observations)
             // Positions the road match on this Mac moved off the wrong carriageway (`RoadSideCorrection`),
@@ -164,6 +176,7 @@ extension LibrarySession {
             let moved = try roadPositionAdjustments(analysis: analysis, observations: byID,
                 trustedPhotoIDs: trustedRecordedPhotoIDs(tripID: tripID),
                 saved: (try? routingSnapshot(tripID: tripID, analysisID: analysis.id))?.proposals)
+            trace.step("constraints, moved")
             // A hop the owner saved as a train or a flight stays in the list, so its mode can be changed again.
             // (A flight is left out of the road plan for being too fast to drive, a train for needing rail.)
             let eligible = Set(selectionPlan.tasks.map(\.movementID)).union(selectionPlan.skipped.filter {
@@ -354,6 +367,7 @@ extension LibrarySession {
                     from: from, to: to, reason: reason, acceptsMode: accepts))
             }
             let fingerprint = FileDigest.sha256(Data((analysis.inputSignature + requests.map(\.id).joined()).utf8))
+            trace.step("requests")
             let result = RecallOnlineRoadPlan(tripID: tripID, tripRevisionID: workspace.revision.id,
                 analysisID: analysis.id, fingerprint: fingerprint, requests: requests, warnings: Array(Set(warnings)).sorted(),
                 unrouted: unrouted, flying: selectionPlan.flying.union(selectionPlan.taxiing).subtracting(others))
@@ -372,7 +386,10 @@ extension LibrarySession {
 
     /// One record per trip, under an id made from the trip's; none when no hop was measured. Only a
     /// shortcut for the next opening: a full disk, a busy or read-only library never keeps the plan back.
-    private func keepStreetDistances(_ record: RecallStreetDistances) {
+    /// While the check behind opening runs a write would hold the session, and the trip being opened with it, until
+    /// the check ends (a minute for a large library): the record is held here meanwhile (`keepHeldStreetDistances`).
+    func keepStreetDistances(_ record: RecallStreetDistances) {
+        if database.checksBehind { heldStreetDistances[record.tripID] = record; return }
         do {
             let id = try PhotoEvidenceIdentifier.make("journey-street-distances-v1:\(record.tripID.uuidString)")
             try database.execute("BEGIN IMMEDIATE")
@@ -385,6 +402,14 @@ extension LibrarySession {
             Logger(subsystem: AppIdentity.logSubsystem, category: "library")
                 .error("Street distances not kept: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// Saves the street distances measured while the check behind opening ran, once it found the library intact.
+    public func keepHeldStreetDistances() {
+        guard (try? database.confirmIntact()) != nil, !database.isInTransaction else { return }
+        let held = heldStreetDistances
+        heldStreetDistances = [:]
+        for record in held.values { keepStreetDistances(record) }
     }
 }
 

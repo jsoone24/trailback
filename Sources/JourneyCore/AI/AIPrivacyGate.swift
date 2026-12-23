@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 public enum AIFeature: String, Codable, Sendable { case vision, ocr, evidenceCorrelation, knowledge, journal, planning, liveAssistance, photoSearch, photoSimilarity }
 public enum AIPrivacyPolicy: String, Codable, Sendable { case local, ask, cloud, off }

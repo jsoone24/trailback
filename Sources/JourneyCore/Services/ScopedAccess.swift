@@ -7,10 +7,35 @@ final class ScopedAccess: @unchecked Sendable {
     private let started: Bool
     init(_ url: URL) {
         self.url = url
+        #if canImport(Darwin)
         started = url.startAccessingSecurityScopedResource()
+        #else
+        started = false // no security scopes off macOS: files are read with the user's own rights
+        #endif
     }
-    deinit { if started { url.stopAccessingSecurityScopedResource() } }
+    deinit {
+        #if canImport(Darwin)
+        if started { url.stopAccessingSecurityScopedResource() }
+        #endif
+    }
 
+    #if !canImport(Darwin)
+    /// Off macOS a folder is remembered as a `SourceLocator`: its path, its volume, its id on that volume and its
+    /// path from the volume's root, so a changed drive letter or a folder moved inside its volume is followed as a
+    /// Mac bookmark follows it. A payload that is only a path (older libraries) still reads.
+    static func bookmark(_ url: URL, readOnly: Bool) throws -> Data { SourceLocator.capture(url).encoded() }
+    static func resolve(_ bookmark: Data) throws -> (url: URL, stale: Bool) {
+        if let locator = SourceLocator.decode(bookmark) {
+            guard !locator.path.isEmpty, !locator.path.utf8.contains(0) else { throw CocoaError(.fileReadCorruptFile) }
+            let found = locator.resolve()
+            return (URL(fileURLWithPath: found.path), found.stale)
+        }
+        guard let path = String(data: bookmark, encoding: .utf8), !path.isEmpty, !path.utf8.contains(0) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return (URL(fileURLWithPath: path), false)
+    }
+    #else
     static func bookmark(_ url: URL, readOnly: Bool) throws -> Data {
         var options: URL.BookmarkCreationOptions = [.withSecurityScope]
         if readOnly { options.insert(.securityScopeAllowOnlyReadAccess) }
@@ -31,6 +56,7 @@ final class ScopedAccess: @unchecked Sendable {
             return (url, true)
         }
     }
+    #endif
 
     static func volumeID(_ url: URL) -> String? {
         try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString

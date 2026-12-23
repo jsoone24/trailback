@@ -1,0 +1,4 @@
+# internal core enum value, shown through DRAW_MODES titles
+^Road vehicle$
+# default file name offered in the save dialog (Mac: same English name)
+^Travel Archive\.trailback$

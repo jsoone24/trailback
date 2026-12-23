@@ -1,6 +1,8 @@
 import Foundation
 import CSQLite
+#if canImport(os)
 import os
+#endif
 
 /// Actor-confined connection. A single statement or transaction owns every mutation.
 final class Database {
@@ -25,7 +27,7 @@ final class Database {
     enum Value { case text(String), data(Data), real(Double) }
 
     /// The database file, which `rowsSideBySide` opens again to read slices of a kind side by side.
-    private let fileURL: URL
+    let fileURL: URL
     /// The key `opening` counted this connection under.
     private var openKey: String?
 
@@ -33,7 +35,18 @@ final class Database {
     /// a read-only connection and a thread of its own while this connection reads (`checkBehind`), and
     /// the caller confirms it (`confirmIntact`) before it hands on anything read. A read-only connection
     /// checks behind the same way; it writes nothing, so only what it hands on waits for the check.
-    init(url: URL, create: Bool, readOnly: Bool = false, checkingBehind: Bool = false) throws {
+    /// `holdCheck`: the check behind opening starts only when `releaseCheck()` is called, a write or `confirmIntact` waits for it, or
+    /// `holdCheckSeconds` pass: reading the whole file does not compete with what the first screen reads from a cold drive.
+    init(url: URL, create: Bool, readOnly: Bool = false, checkingBehind: Bool = false, holdCheck: Bool = false) throws {
+        holdsCheck = holdCheck
+        // TRAILBACK_OPEN_TRACE=1 prints where opening spends its time (ms) on standard error.
+        let openTrace = ProcessInfo.processInfo.environment["TRAILBACK_OPEN_TRACE"] == "1"
+        var openMark = DispatchTime.now().uptimeNanoseconds
+        func mark(_ name: String) {
+            guard openTrace else { return }
+            let now = DispatchTime.now().uptimeNanoseconds
+            FileHandle.standardError.write(Data("database.open \(name) \(Int((Double(now - openMark) / 1e6).rounded())) ms\n".utf8)); openMark = now
+        }
         fileURL = url
         guard !create || !readOnly else { throw LibraryError.invalidLibrary(String(localized: "읽기 전용 연결로 보관함을 만들 수 없습니다.")) }
         let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX | (create ? SQLITE_OPEN_CREATE : 0)
@@ -49,6 +62,13 @@ final class Database {
         }
         do {
             sqlite3_busy_timeout(handle, 5_000)
+            SQLReadTrace.attach(to: handle)
+            #if !canImport(Darwin)
+            ClusteredReads.attach(to: handle, schema: "main", path: url.path)
+            // SQLite keeps 2 MB of pages by itself, less than one statement of a big library reads, so the statements behind it asked
+            // the drive for the same pages again. This much holds what opening a trip reads.
+            try execute("PRAGMA main.cache_size=-65536")
+            #endif
             if create {
                 try execute("BEGIN IMMEDIATE")
                 do {
@@ -102,6 +122,7 @@ final class Database {
                 _ = try rows("SELECT payload FROM entities LIMIT 0")
                 _ = try rows("SELECT payload FROM track_points LIMIT 0")
             }
+            mark("schema checks")
             try execute("PRAGMA foreign_keys=ON")
             // Removing any record makes SQLite look for track points that name it as their source. Without
             // this index that look read every track point once for each record removed, so clearing some
@@ -109,6 +130,7 @@ final class Database {
             if !readOnly, (try? scalar("SELECT count(*) FROM main.sqlite_schema WHERE type='index' AND name='track_source'")) == "0" {
                 try? execute(Self.trackSourceIndex)
             }
+            mark("index")
             if !readOnly { try execute("PRAGMA synchronous=FULL") }
             // Road areas fetched for 동선 계산 live beside the library database, not in it: data that
             // can be fetched again never weighs on the copies and backups of the owner's records.
@@ -122,7 +144,18 @@ final class Database {
                 }
                 attachRoadCache()
             }
-            if !create, !readOnly, try scalar("PRAGMA main.user_version") == "2" { try raiseFormatIfAlreadyUsed() }
+            mark("road cache")
+            // Off the Mac the mark's write lock waits for the integrity check that reads the whole file beside it (the journal
+            // keeps a writer out while a reader holds the file), which put the check back in front of opening. The next write that
+            // needs the mark raises it (`markCurrentFormat`), as when the mark could not be written here.
+            #if canImport(Darwin)
+            let marksNow = true
+            #else
+            let marksNow = !checksBehind
+            formatMarkDeferred = checksBehind
+            #endif
+            if !create, !readOnly, marksNow, try scalar("PRAGMA main.user_version") == "2" { try raiseFormatIfAlreadyUsed() }
+            mark("format mark")
         } catch {
             // Whatever failed, a library the check does not find intact is refused as the check
             // before it would have refused it.
@@ -154,6 +187,10 @@ final class Database {
         let handle: OpaquePointer
         let key: String
         let done = DispatchSemaphore(value: 0)
+        /// Signalled too, for a waiter that only watches the verdict and takes nothing from `done`.
+        let observed = DispatchSemaphore(value: 0)
+        /// Signalled to let a held check start.
+        let gate = DispatchSemaphore(value: 0)
         /// Written by the check's thread before `done` is signalled, read only after.
         var verdict = IntegrityVerdict.failed("interrupted")
         init(handle: OpaquePointer, key: String) { self.handle = handle; self.key = key }
@@ -161,6 +198,11 @@ final class Database {
     private enum CheckState { case running(CheckBehind), done(IntegrityVerdict) }
     /// nil while nothing waits on a check: none was run behind opening, or it found the library intact.
     private var checkBehind: CheckState?
+    private var holdsCheck = false
+    /// How long a held check waits for `releaseCheck()` before it starts anyway.
+    static let holdCheckSeconds = 90.0
+    /// Set off the Mac when opening left the format mark for after the check (`LibrarySession.raiseDeferredFormat`).
+    private(set) var formatMarkDeferred = false
     /// Whether the check behind opening is still running unconfirmed.
     var checksBehind: Bool { if case .running = checkBehind { true } else { false } }
 
@@ -192,19 +234,33 @@ final class Database {
         let check = CheckBehind(handle: opened, key: key)
         checkBehind = .running(check)
         // The thread holds the check, not this connection, so letting go of the connection interrupts it.
+        let hold = holdsCheck
         let thread = Thread {
+            if hold { _ = check.gate.wait(timeout: .now() + Self.holdCheckSeconds) }
             check.verdict = Self.integrityVerdict(of: check.handle)
             check.done.signal()
+            check.observed.signal(); check.observed.signal()
         }
         thread.qualityOfService = .userInitiated
         thread.start()
         return true
     }
 
+    /// A function that blocks its caller until the check running behind opening has finished and says whether the library
+    /// is intact; nil when none runs. It takes nothing from what `confirmIntact` waits on.
+    /// Lets a check held at opening start now (no effect when none is held or it has started).
+    func releaseCheck() { if case .running(let check) = checkBehind { check.gate.signal() } }
+
+    func deferredCheckWaiter() -> (@Sendable () -> Bool)? {
+        guard case .running(let check) = checkBehind else { return nil }
+        return { check.observed.wait(); return check.verdict == .intact }
+    }
+
     /// Waits for the check run behind opening, then throws what opening would have thrown when it did
     /// not find the library intact, again on every later call. Returns at once when no check was run.
     func confirmIntact() throws {
         if case .running(let check) = checkBehind {
+            check.gate.signal()
             check.done.wait()
             sqlite3_close(check.handle)
             Self.closed(check.key)
@@ -253,7 +309,7 @@ final class Database {
     /// the mark (moving road areas, fetching one, deleting a trip) raises it in its own transaction.
     /// Throws only what the check behind opening says of a library it does not find intact: the mark
     /// (BEGIN IMMEDIATE) waits for that check, and such a library is refused as the check before it would have.
-    private func raiseFormatIfAlreadyUsed() throws {
+    func raiseFormatIfAlreadyUsed() throws {
         do {
             guard try usesCurrentFormat() else { return }
             try execute("BEGIN IMMEDIATE")
@@ -288,6 +344,37 @@ final class Database {
     /// Reads the files through once, in slices side by side, only so that the system holds their bytes
     /// in memory for what reads them next; nothing read is kept or looked at, and a file that cannot be
     /// read is left to the reader that follows.
+    /// A database too big to read ahead before the first screen is read through once in big blocks on its own low-priority thread
+    /// instead (the first screen does not wait for it): the reads that follow, one 4 KB page at a time and each a round trip to a cold
+    /// drive, then find the pages in the system's memory. Reads only, with no lock and nothing kept; `TRAILBACK_WARM=0` turns it off.
+    static func warmInBackground(_ urls: [URL]) {
+        guard ProcessInfo.processInfo.environment["TRAILBACK_WARM"] != "0" else { return }
+        let roadCache = urls.first.map { $0.deletingLastPathComponent().appendingPathComponent(roadCacheName) }
+        let all = urls + (roadCache.map { [$0] } ?? [])
+        let thread = Thread {
+            let block = 4 << 20
+            let buffer = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: 16384)
+            defer { buffer.deallocate() }
+            for url in all {
+                #if os(Windows)
+                let file = systemOpen(url.path, O_RDONLY)
+                #else
+                let file = systemOpen(url.path, O_RDONLY | O_CLOEXEC)
+                #endif
+                guard file >= 0 else { continue }
+                defer { systemClose(file) }
+                var at = 0
+                while true {
+                    let read = systemPositionalRead(file, buffer, block, at)
+                    guard read > 0 else { break }
+                    at += read
+                }
+            }
+        }
+        thread.qualityOfService = .utility
+        thread.start()
+    }
+
     static func readAhead(_ urls: [URL]) {
         let slice = 8 << 20
         var slices: [(path: String, offset: Int)] = []
@@ -296,15 +383,31 @@ final class Database {
             slices += stride(from: 0, to: size, by: slice).map { (url.path, $0) }
         }
         guard RoutingTuning.workers > 1, slices.count > 1 else { return }
+        #if !canImport(Darwin)
+        // Off the Mac a library on a slow or removable drive can be several GB; reading it all before the
+        // first screen only delays that screen (5.3 GB took the first minute on exFAT). Past this size
+        // the reads that follow fetch what they need.
+        guard slices.count * slice <= 1 << 30 else {
+            // Only on Windows: closing a file drops every POSIX lock this process holds on it, and SQLite's connection has it open by then.
+            #if os(Windows)
+            warmInBackground(urls)
+            #endif
+            return
+        }
+        #endif
         _ = try? ParallelWork.orderedMap(slices, observesTask: false) { slice -> Void in
-            let file = open(slice.path, O_RDONLY | O_CLOEXEC)
+            #if os(Windows)
+            let file = systemOpen(slice.path, O_RDONLY)
+            #else
+            let file = systemOpen(slice.path, O_RDONLY | O_CLOEXEC)
+            #endif
             guard file >= 0 else { return }
-            defer { close(file) }
+            defer { systemClose(file) }
             let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 20, alignment: 16384)
             defer { buffer.deallocate() }
             var at = slice.offset
             while at < slice.offset + (8 << 20) {
-                let read = pread(file, buffer, 1 << 20, off_t(at))
+                let read = systemPositionalRead(file, buffer, 1 << 20, at)
                 guard read > 0 else { break }
                 at += read
             }
@@ -402,13 +505,13 @@ final class Database {
         let value = try read()
         if let after = try? listStamp(list), after == before {
             let extend: ((inout Any, Data) -> Bool)? = inAddedOrder ? { value, row in
-                guard var list = value as? [T], let added = try? JSONDecoder().decode(T.self, from: row) else { return false }
+                guard var list = value as? [T], let added = try? Self.decodeRow(T.self, with: JSONDecoder(), row) else { return false }
                 value = ()  // the list's only holder now, so the row is added in place
                 list.append(added)
                 value = list
                 return true
             } : order == nil ? nil : { value, row in
-                guard let added = try? JSONDecoder().decode(T.self, from: row) else { return false }
+                guard let added = try? Self.decodeRow(T.self, with: JSONDecoder(), row) else { return false }
                 if var waiting = value as? Waiting<T> {
                     value = ()
                     waiting.added.append(added)
@@ -498,7 +601,7 @@ final class Database {
             let decoder = JSONDecoder()
             var failures = 0, first: (any Error)?
             let values = rows[range].compactMap { row -> T? in
-                do { return try decoder.decode(T.self, from: row) } catch { failures += 1; first = first ?? error; return nil }
+                do { return try Self.decodeRow(T.self, with: decoder, row) } catch { failures += 1; first = first ?? error; return nil }
             }
             return (values, failures, first)
         }) ?? [Self.decodeReadablePart(rows, as: T.self)]
@@ -517,7 +620,7 @@ final class Database {
         let decoder = JSONDecoder()
         var failures = 0, first: (any Error)?
         let values = rows.compactMap { row -> T? in
-            do { return try decoder.decode(T.self, from: row) } catch { failures += 1; first = first ?? error; return nil }
+            do { return try Self.decodeRow(T.self, with: decoder, row) } catch { failures += 1; first = first ?? error; return nil }
         }
         return (values, failures, first)
     }
@@ -532,7 +635,12 @@ final class Database {
     static func decodeRows<T: Decodable>(_ rows: [Data], as type: T.Type, width: Int = RoutingTuning.workers) throws -> [T] {
         try ParallelWork.orderedMap(decodingParts(rows), width: width, observesTask: false) { range -> [T] in
             let decoder = JSONDecoder()
-            return try rows[range].map { try decoder.decode(T.self, from: $0) }
+            // A road proposal keeps its row and decodes its roads when they are first asked (`LazyRoadOptions`).
+            let lazyRoads = T.self == RoadRouteProposal.self
+            return try rows[range].map { row in
+                if lazyRoads { decoder.userInfo[.proposalRow] = row }
+                return try Self.decodeRow(T.self, with: decoder, row)
+            }
         }.flatMap { $0 }
     }
 
@@ -541,7 +649,7 @@ final class Database {
     static func decodeEachRow<T: Decodable>(_ rows: [Data], as type: T.Type, width: Int = RoutingTuning.workers) -> [T?] {
         (try? ParallelWork.orderedMap(decodingParts(rows), width: width, observesTask: false) { range -> [T?] in
             let decoder = JSONDecoder()
-            return rows[range].map { try? decoder.decode(T.self, from: $0) }
+            return rows[range].map { try? Self.decodeRow(T.self, with: decoder, $0) }
         }.flatMap { $0 }) ?? rows.map { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
@@ -598,10 +706,15 @@ final class Database {
     /// it: no read kept by `cacheStamp()` reads those kinds, except the road proposal ledger, which
     /// takes the added row in itself.
     private(set) var writeEpoch: UInt64 = 0
+    /// Called before a statement that changes anything but the machine readings of photos (`LibraryContentToken`).
+    var onContentWrite: (() -> Void)?
     /// Rises with a change to the machine readings of photos (`readingKinds`) that a background reader keeps adding
     /// while a trip's routes are worked out. A kept read that is not made from them (a trip's workspace, the location
     /// records, the road datasets) leaves it out (`cacheStamp(ignoringReadings:)`) and so stands through those writes.
     private(set) var readingEpoch: UInt64 = 0
+    /// Rises with every statement of this connection that may change the bytes the road datasets are kept as
+    /// (`networkBytesStamp`): anything but a plain write to the records and track points, which hold no road bytes.
+    private(set) var networkBytesEpoch: UInt64 = 0
     /// Kinds of records the local model's readings are kept in, replaced one photo at a time.
     static let readingKinds: Set<String> = ["photoScene", "localAIReading", "flightScreenReading", "landmarkVisitCheck"]
     /// Kinds whose rows are only ever added and that no kept read (a trip's workspace, the location
@@ -626,6 +739,24 @@ final class Database {
         guard let main = try scalar("PRAGMA main.data_version").flatMap(Int64.init) else { throw failure() }
         let cache = hasRoadCache ? try scalar("PRAGMA cache.data_version").flatMap(Int64.init) : nil
         return CacheStamp(main: main, cache: cache, epoch: writeEpoch, readings: ignoringReadings ? 0 : readingEpoch)
+    }
+
+    /// The state a check of road dataset bytes against their digest holds for: other connections' commits to the
+    /// database and the road cache, and this connection's own statements that may touch the bytes (`networkBytesEpoch`).
+    /// The records a calculation saves while it runs (an analysis, a route, a ride) leave it as it is.
+    func networkBytesStamp() throws -> CacheStamp {
+        let base = try cacheStamp(ignoringReadings: true)
+        return CacheStamp(main: base.main, cache: base.cache, epoch: networkBytesEpoch, readings: 0)
+    }
+
+    private static let recordWrites = ["INSERT INTO ENTITIES", "INSERT OR REPLACE INTO ENTITIES", "UPDATE ENTITIES", "DELETE FROM ENTITIES",
+                                       "INSERT INTO TRACK_POINTS", "DELETE FROM TRACK_POINTS"]
+    /// Whether a statement that changes what a read returns may change road dataset bytes: all but a write to
+    /// the records or track points that names neither the retained raw bytes nor a road cache table.
+    static func mayChangeNetworkBytes(_ sql: String) -> Bool {
+        let text = sql.drop { $0.isWhitespace }.uppercased()
+        guard recordWrites.contains(where: { text.hasPrefix($0) }) else { return true }
+        return text.contains("EVIDENCE_RAW") || text.contains("NETWORK") || text.contains("CACHE.")
     }
 
     /// Whether running this prepared statement may change what a read returns (see `writeEpoch`).
@@ -656,7 +787,11 @@ final class Database {
         }
         if changesReads(prepared, sql) {
             noteWrite(sql, values)
-            if !appendOnly { if Self.writesOnlyReadings(sql, values) { readingEpoch &+= 1 } else { writeEpoch &+= 1 } }
+            if Self.mayChangeNetworkBytes(sql) { networkBytesEpoch &+= 1 }
+            let onlyReadings = Self.writesOnlyReadings(sql, values)
+            // Before the statement runs, so a stop in between leaves the mark gone, never stale (`LibraryContentToken`).
+            if !onlyReadings { onContentWrite?() }
+            if !appendOnly { if onlyReadings { readingEpoch &+= 1 } else { writeEpoch &+= 1 } }
         }
         for (index, value) in values.enumerated() {
             let result: Int32
@@ -698,6 +833,85 @@ final class Database {
         return String(cString: text)
     }
 
+    /// Each scene record's photo id and setting as SQLite reads them from the record (nil where it holds none), in saved order.
+    /// `ids`: only the records of these photos (a scene is saved under its photo's id), found through the id index, so the
+    /// records of the library's other photos are not read.
+    func photoSceneSettings(ids: Set<UUID>? = nil) throws -> [(photoID: UUID?, setting: String?)] {
+        let fields = "json_extract(CAST(payload AS TEXT),'$.photoID'), json_extract(CAST(payload AS TEXT),'$.setting')"
+        let prepared: OpaquePointer
+        if let ids {
+            guard !ids.isEmpty else { return [] }
+            let list = String(decoding: try JSONEncoder().encode(ids.map(\.uuidString)), as: UTF8.self)
+            prepared = try statement("SELECT \(fields) FROM entities WHERE id IN (SELECT value FROM json_each(?)) AND +kind='photoScene' ORDER BY rowid", [.text(list)])
+        } else {
+            prepared = try statement("SELECT \(fields) FROM entities WHERE kind='photoScene' ORDER BY rowid", [])
+        }
+        defer { sqlite3_finalize(prepared) }
+        var result: [(photoID: UUID?, setting: String?)] = []
+        while true {
+            switch sqlite3_step(prepared) {
+            case SQLITE_ROW:
+                func text(_ column: Int32) -> String? {
+                    guard sqlite3_column_type(prepared, column) == SQLITE_TEXT, let value = sqlite3_column_text(prepared, column) else { return nil }
+                    return String(cString: value)
+                }
+                result.append((text(0).flatMap { UUID(uuidString: $0) }, text(1)))
+            case SQLITE_DONE: return result
+            default: throw failure()
+            }
+        }
+    }
+    /// The newest saved revision of each of these journal records, as `JournalSnapshot.revision(for:)` finds it among all of them
+    /// (the last one saved), read without looking inside the older ones, which a day's record keeps by the dozen.
+    func latestJournalRevisions(journalIDs: Set<UUID>) throws -> [JournalRevision] {
+        guard !journalIDs.isEmpty else { return [] }
+        let ids = String(decoding: try JSONEncoder().encode(journalIDs.map(\.uuidString)), as: UTF8.self)
+        let rows = try rows("""
+            SELECT payload FROM entities WHERE rowid IN (
+                SELECT max(rowid) FROM entities WHERE kind='journalRevision'
+                    AND json_extract(CAST(payload AS TEXT),'$.journalID') IN (SELECT value FROM json_each(?1))
+                GROUP BY json_extract(CAST(payload AS TEXT),'$.journalID')) ORDER BY rowid
+            """, [.text(ids)])
+        return try decodeAll(rows, as: JournalRevision.self)
+    }
+    /// The records of `kind` that name no trip SQLite can read (not JSON, or no `tripID`): a per-trip read cannot tell whose they
+    /// are, so the full read's answer for them (an error where one cannot be decoded) must still be given.
+    private func rowsNamingNoTrip(kind: String) throws -> [Data] {
+        try rows("""
+            SELECT payload FROM entities WHERE kind=?1 AND CASE WHEN json_valid(CAST(payload AS TEXT))
+                THEN json_type(CAST(payload AS TEXT),'$.tripID') IS NULL ELSE 1 END
+            """, [.text(kind)])
+    }
+    /// The rows of `kind` saved for one trip, in saved order, found by the `tripID` in each record without reading the others
+    /// (the library keeps every trip's records of a kind together). `newestOnly`: just the last of them. Nil where SQLite cannot
+    /// read a record (a damaged one: it stops the read), so that the caller reads every row as before.
+    func rowsOfTrip(kind: String, tripID: UUID, newestOnly: Bool = false) -> [Data]? {
+        let sql = """
+            SELECT payload FROM entities WHERE kind=?1 AND upper(json_extract(CAST(payload AS TEXT),'$.tripID'))=?2 ORDER BY rowid\(newestOnly ? " DESC LIMIT 1" : "")
+            """
+        // SQLite stops with an error at a record that is not JSON, and a record naming no trip may be one the full read fails
+        // on: either sends the caller to the full read.
+        guard (try? rowsNamingNoTrip(kind: kind))?.isEmpty == true else { return nil }
+        return try? rows(sql, [.text(kind), .text(tripID.uuidString)])
+    }
+    /// Every record of `kind` that names this trip (`tripID` in its JSON), in saved order: what `entities(kind).filter { $0.tripID == tripID }`
+    /// gives, with only those rows decoded, not every trip's. For the kinds that are read whole, not row by row (`kindsReadPerRow`).
+    func entities<T: Decodable>(_ kind: String, tripID: UUID, as type: T.Type) throws -> [T] {
+        let rows = try rows("SELECT payload FROM entities WHERE kind=?1 AND upper(json_extract(CAST(payload AS TEXT),'$.tripID'))=?2 ORDER BY rowid",
+                            [.text(kind), .text(tripID.uuidString.uppercased())])
+        // A record naming no trip is decoded as the full read decodes it, so a damaged one still fails the read.
+        _ = try decodeAll(try rowsNamingNoTrip(kind: kind), as: type)
+        return try decodeAll(rows, as: type)
+    }
+    /// The newest record of `kind` that names this trip (`tripID` in its JSON): what `entities(kind).last { $0.tripID == tripID }` finds,
+    /// with only that one record decoded, not every trip's every revision of it.
+    func lastEntity<T: Decodable>(_ kind: String, tripID: UUID, as type: T.Type) throws -> T? {
+        let rows = try rows("SELECT payload FROM entities WHERE kind=?1 AND upper(json_extract(CAST(payload AS TEXT),'$.tripID'))=?2 ORDER BY rowid DESC LIMIT 1",
+                            [.text(kind), .text(tripID.uuidString.uppercased())])
+        _ = try decodeAll(try rowsNamingNoTrip(kind: kind), as: type)
+        guard let row = rows.first else { return nil }
+        return try Self.decodeRow(T.self, with: JSONDecoder(), row)
+    }
     func rows(_ sql: String, _ values: [Value] = []) throws -> [Data] {
         let prepared = try statement(sql, values)
         defer { sqlite3_finalize(prepared) }
@@ -871,7 +1085,7 @@ final class Database {
         let ends: [Int64] = (1..<parts).map { first + span.partialValue / Int64(parts) * Int64($0) }
         enum Part { case order(Int64), slice(Int64?, Int64?) }
         enum Read { case order([Int64]), rows([(Int64, Data)]) }
-        let work: [Part] = [.order(0)] + (0...ends.count).map { part in
+        let work: [Part] = [.order(0)] + (0...ends.count).map { (part: Int) -> Part in
             .slice(part > 0 ? ends[part - 1] : nil, part < ends.count ? ends[part] : nil)
         }
         let url = fileURL
@@ -943,6 +1157,9 @@ final class Database {
         defer { sqlite3_close(file); closed(openKey) }
         func failure() -> LibraryError { .database(file.map { String(cString: sqlite3_errmsg($0)) } ?? "Cannot open database") }
         guard sqlite3_open_v2(url.path, &file, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { throw failure() }
+        #if !canImport(Darwin)
+        ClusteredReads.attach(to: file, schema: "main", path: url.path)
+        #endif
         // A slice that cannot be read at once is read with the rest on the library's own connection.
         sqlite3_busy_timeout(file, 0)
         var prepared: OpaquePointer?
@@ -1045,6 +1262,21 @@ final class Database {
         (try? scalar("SELECT count(*) FROM main.sqlite_schema WHERE type='index' AND name='entities_road_proposal_trip'")) == "1"
     }
 
+    /// Holds the road areas' records together. They were saved one by one between their maps' bytes, so a big library on a slow
+    /// drive took a trip to the drive for each of thousands when a trip opened. Additive only, as the history indexes are; a
+    /// library without it is read the same way, from the records themselves.
+    static let networkDatasetIndex = "CREATE INDEX IF NOT EXISTS entities_network_dataset ON entities(kind, payload) WHERE kind='networkDataset'"
+    var hasNetworkDatasetIndex: Bool {
+        (try? scalar("SELECT count(*) FROM main.sqlite_schema WHERE type='index' AND name='entities_network_dataset'")) == "1"
+    }
+    /// The rows of the road areas' records.
+    func networkDatasetRowIDs() throws -> [Int64] { try int64s("SELECT rowid FROM entities WHERE kind='networkDataset' ORDER BY rowid") }
+    /// Reads those rows on a connection of its own, so that the system holds their pages.
+    static func readAheadRecords(at url: URL, rowIDs: ArraySlice<Int64>) throws {
+        let list = rowIDs.map(String.init).joined(separator: ",")
+        _ = try readOnlyRows(at: url, "SELECT payload FROM entities WHERE rowid IN (\(list))", [])
+    }
+
     // MARK: Road cache
 
     /// Attaches the road cache when it is a Trailback road cache; any other file is left alone.
@@ -1052,6 +1284,9 @@ final class Database {
         guard let roadCacheURL, !hasRoadCache else { return hasRoadCache }
         do {
             try execute("ATTACH DATABASE ? AS cache", [.text(roadCacheURL.path)])
+            #if !canImport(Darwin)
+            ClusteredReads.attach(to: handle, schema: "cache", path: roadCacheURL.path)
+            #endif
             guard try scalar("PRAGMA cache.application_id") == String(Self.roadCacheApplicationID),
                   try scalar("SELECT count(*) FROM cache.sqlite_schema WHERE type='table' AND name='network_bytes'") == "1" else {
                 try? execute("DETACH DATABASE cache")
@@ -1335,7 +1570,11 @@ final class Database {
         try execute("BEGIN")
         do {
             _ = try scalar("SELECT count(*) FROM sqlite_master")
+            #if canImport(Darwin)
             let cloned = copyfile(fileURL.path, destination.path, nil, copyfile_flags_t(COPYFILE_CLONE | COPYFILE_DATA)) == 0
+            #else
+            let cloned = false // no file clone here: the copy is made as `backup` makes it
+            #endif
             try execute("COMMIT")
             if !cloned { try? FileManager.default.removeItem(at: destination); try backup(to: destination) }
         } catch {
@@ -1363,10 +1602,47 @@ final class Database {
     }
     private func failure() -> LibraryError {
         let error = LibraryError.database(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "Connection closed")
+        LastDatabaseFailure.note(handle.map { "\(sqlite3_extended_errcode($0)), system \(sqlite3_system_errno($0)): \(String(cString: sqlite3_errmsg($0)))" } ?? "connection closed")
         // A read that found the file damaged before the check behind opening answered: what the check
         // says when it did not find the library intact, as opening would have said before any read.
         guard checkBehind != nil, let handle, [SQLITE_NOTADB, SQLITE_CORRUPT].contains(sqlite3_errcode(handle) & 0xff) else { return error }
         do { try confirmIntact() } catch let verdict as LibraryError { return verdict } catch {}
         return error
+    }
+}
+
+
+/// SQLite's codes behind the last failed statement, for the log line of a job that failed on it: the owner's text leaves them out.
+public enum LastDatabaseFailure {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var text: String?
+    static func note(_ line: String) { lock.lock(); text = line; lock.unlock() }
+    public static func take() -> String? { lock.lock(); defer { lock.unlock(); text = nil }; return text }
+}
+
+/// TRAILBACK_SQL_TRACE=1: one line on standard error for each statement that took over 30 ms or whose run fetched over 1 MB of pages
+/// through the session's connection (page-cache misses times the page size, read at the statement's end: other work on the connection
+/// in between is counted with it). Says where a trip's reads go.
+enum SQLReadTrace {
+    private static let on = ProcessInfo.processInfo.environment["TRAILBACK_SQL_TRACE"] == "1"
+    nonisolated(unsafe) private static var lastMisses: Int32 = 0
+    static func attach(to handle: OpaquePointer?) {
+        guard on, let handle else { return }
+        sqlite3_trace_v2(handle, UInt32(SQLITE_TRACE_PROFILE), { _, _, statement, elapsed in
+            guard let raw = statement, let elapsed else { return 0 }
+            let statement = OpaquePointer(raw)
+            let nanoseconds = elapsed.assumingMemoryBound(to: Int64.self).pointee
+            let db = sqlite3_db_handle(statement)
+            var current: Int32 = 0, high: Int32 = 0
+            sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_MISS, &current, &high, 0)
+            let fetched = Int(current &- SQLReadTrace.lastMisses) * 4096
+            SQLReadTrace.lastMisses = current
+            let ms = Int(nanoseconds / 1_000_000)
+            guard ms >= 30 || fetched >= 1 << 20 else { return 0 }
+            let text = sqlite3_sql(statement).map { String(cString: $0) } ?? ""
+            let line = text.replacingOccurrences(of: "\n", with: " ").prefix(140)
+            FileHandle.standardError.write(Data("sql \(ms) ms, ~\(fetched / 1024) KB fetched: \(line)\n".utf8))
+            return 0
+        }, nil)
     }
 }

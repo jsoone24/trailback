@@ -31,7 +31,7 @@ public struct PhotoClockReferenceIndex: Sendable {
         // Each photo's entry stands alone: worked out in runs of photos, all runs at once.
         let run = max(256, kept.count / (RoutingTuning.workers * 4) + 1)
         let values = try ParallelWork.orderedMap(Array(stride(from:0,to:kept.count,by:run))) { first -> [Entry] in
-            let formatter = DateFormatter()
+            let formatter = ZoneFormatter()
             formatter.calendar = calendar
             formatter.locale = Locale(identifier:"en_US_POSIX"); formatter.timeZone = zone; formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
             return kept[first..<min(first + run,kept.count)].compactMap { photo -> Entry? in

@@ -133,69 +133,18 @@ final class RecallMapSearchModel {
     func nearbyPhotoCount(_ result: PlaceSearchResult) -> Int { photoCounts[result.id] ?? trip.nearbyPhotos(result.place).count }
 }
 
-/// What a search knows of the open trip: its own places, and where its photos stand.
-struct RecallMapSearchTrip {
-    struct Photo { let id: UUID; let coordinate: GeoCoordinate; let time: Date? }
-    let key: String
-    let places: [PlaceSearchCandidate]
-    let photos: [Photo]
-    /// At most a few hundred of the photo spots, for "near the trip".
-    let samplePoints: [GeoCoordinate]
-
-    static let empty = RecallMapSearchTrip(key: "", places: [], photos: [], samplePoints: [])
-
+extension RecallMapSearchTrip {
     /// The trip's landmark visits, the places its photos are connected to, and the names its photo
-    /// spots were given (one place per name within about a kilometre).
+    /// spots were given: the core's rules, as on every screen (`RecallMapSearchTrip.make`).
     @MainActor static func make(key: String, store: ArchiveStore, workspace: TripWorkspace, pins: [RecallMapPlacePin]) -> RecallMapSearchTrip {
         let photos: [Photo] = workspace.photos.compactMap { moment in
             guard let coordinate = store.shownCoordinate(of: moment), !coordinate.isNullIsland else { return nil }
             return Photo(id: moment.photoID, coordinate: coordinate, time: moment.time)
         }
-        var places: [PlaceSearchCandidate] = []
-        if let visits = store.recallLandmarkVisits, visits.tripID == workspace.revision.trip.id {
-            for visit in visits.visits {
-                guard let coordinate = visit.coordinate else { continue }
-                let names = [visit.names.ko, visit.names.en, visit.names.name].compactMap { $0 }
-                places.append(PlaceSearchCandidate(id: "visit:\(visit.id)", names: names.isEmpty ? [visit.shownTitle] : names, title: visit.shownTitle,
-                    kind: .visit, placeClass: visit.placeClass, coordinate: coordinate, importance: 60, photoIDs: visit.memberPhotoIDs,
-                    placeNames: visit.names))
-            }
-        }
-        for pin in pins {
-            let ids = pin.visits.flatMap { $0.photoGroup.photos.map(\.id) }
-            places.append(PlaceSearchCandidate(id: "pin:\(pin.title):\(pin.coordinate.latitude),\(pin.coordinate.longitude)", names: [pin.title],
-                title: pin.title, kind: .tripPlace, coordinate: pin.coordinate, importance: 50, photoIDs: ids))
-        }
-        // Named spots: the photos of one name within about a kilometre are one place.
-        var spots: [String: [Photo]] = [:]
-        var names: [String: String] = [:]
-        for photo in photos {
-            guard let name = store.areaNames.name(at: photo.coordinate), !name.isEmpty else { continue }
-            let key = "\(name)|\(Int((photo.coordinate.latitude * 100).rounded())):\(Int((photo.coordinate.longitude * 100).rounded()))"
-            spots[key, default: []].append(photo); names[key] = name
-        }
-        for (key, members) in spots.sorted(by: { $0.key < $1.key }) {
-            guard let name = names[key] else { continue }
-            let latitudes = members.map(\.coordinate.latitude), longitudes = members.map(\.coordinate.longitude)
-            guard let centre = try? GeoCoordinate(latitude: latitudes.reduce(0, +) / Double(members.count),
-                                                  longitude: longitudes.reduce(0, +) / Double(members.count)) else { continue }
-            let bounds = PlaceSearchBounds(south: latitudes.min()!, west: longitudes.min()!, north: latitudes.max()!, east: longitudes.max()!)
-            // The store's names of the spot go with it; they give no original beside a name Apple gave.
-            places.append(PlaceSearchCandidate(id: "spot:\(key)", names: [name], title: name, kind: .photoSpot, coordinate: centre,
-                bounds: bounds.radiusMetres > 30 ? bounds : nil, importance: 40, photoIDs: members.map(\.id),
-                placeNames: store.areaNames.offline[RecallAreaNames.key(members[0].coordinate)]?.names))
-        }
-        let stride = max(1, photos.count / 300)
-        let sample = Swift.stride(from: 0, to: photos.count, by: stride).map { photos[$0].coordinate }
-        return RecallMapSearchTrip(key: key, places: places, photos: photos, samplePoints: sample)
-    }
-
-    /// The trip's photos taken in or near the place, and those it stands for, in time order.
-    func nearbyPhotos(_ place: PlaceSearchCandidate) -> [UUID] {
-        let own = Set(place.photoIDs)
-        return photos.filter { own.contains($0.id) || place.isNear($0.coordinate) }
-            .sorted { ($0.time ?? .distantFuture, $0.id.uuidString) < ($1.time ?? .distantFuture, $1.id.uuidString) }
-            .map(\.id)
+        let visits = store.recallLandmarkVisits.flatMap { $0.tripID == workspace.revision.trip.id ? $0 : nil }
+        return make(key: key, photos: photos, visits: visits, pins: pins.map { pin in
+            (title: pin.title, coordinate: pin.coordinate, photoIDs: pin.visits.flatMap { $0.photoGroup.photos.map(\.id) })
+        }, areaNames: store.areaNames.offline)
     }
 }
 

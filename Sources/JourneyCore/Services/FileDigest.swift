@@ -1,12 +1,12 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 public enum FileDigest {
     public static func sha256(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
     public static func sha256(of url: URL) throws -> String {
-        let file = try FileHandle(forReadingFrom: url)
+        let file = try WindowsFileGuard.readingHandle(url)
         defer { try? file.close() }
         var hash = SHA256()
         while let block = try file.read(upToCount: 1_048_576), !block.isEmpty {
@@ -19,7 +19,7 @@ public enum FileDigest {
     /// block of 1 MB is read, before it is hashed) and throwing `CancellationError` once it says so.
     /// For helper threads, which cannot see the task.
     public static func sha256(of url: URL, stop: () -> Bool) throws -> String {
-        let file = try FileHandle(forReadingFrom: url)
+        let file = try WindowsFileGuard.readingHandle(url)
         defer { try? file.close() }
         var hash = SHA256()
         while let block = try file.read(upToCount: 1_048_576), !block.isEmpty {

@@ -6,3 +6,4 @@ https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026f
 Trailback retains every polygon vertex and hole, rounding coordinates to one microdegree (at most about0.08m displacement) and delta encoding them. No vertex simplification. Boundary lookup retains25m or supplied larger location uncertainty.
 Reproduce with script/build_timezone_index.py and script/compress_timezone_index.swift using the source URL and digest in Manifest.json.
 This data is independent of the camera recording timezone. Geographic lookup does not rewrite original timestamps.
+zone.tab: tz database table of zones (public domain), used where the system has none.

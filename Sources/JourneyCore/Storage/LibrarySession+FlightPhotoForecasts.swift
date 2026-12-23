@@ -2,7 +2,7 @@ import Foundation
 
 extension LibrarySession {
     public func flightPhotoForecastHistory(tripID: UUID) throws -> [FlightPhotoForecastRevision] {
-        try database.entities("flightPhotoForecast", as: FlightPhotoForecastRevision.self).filter { $0.tripID == tripID }
+        try database.entities("flightPhotoForecast", tripID: tripID, as: FlightPhotoForecastRevision.self)
     }
     public func prepareFlightPhotoForecasts(proposalID: UUID) throws -> FlightPhotoForecastDraft {
         try database.execute("BEGIN DEFERRED")

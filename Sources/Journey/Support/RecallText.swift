@@ -16,30 +16,20 @@ enum RecallText {
         guard let original, !original.isEmpty else { return shown }
         return shown + ", " + original
     }
+    // The core's words, as on every screen (RecallWords).
     static func time(_ date: Date, zoneID: String, showsSeconds: Bool = false) -> String {
-        format(date, zoneID: zoneID, showsSeconds ? "HH:mm:ss" : "HH:mm")
+        RecallWords.time(date, zoneID: zoneID, showsSeconds: showsSeconds)
     }
-    /// "06:17 (도쿄 14:17)": the local time, and the home zone's (the trip's own) beside it when its clock
-    /// reads otherwise at that moment.
+    /// "06:17 (도쿄 14:17)" (`RecallWords.time(_:zoneID:home:)`).
     static func time(_ date: Date, zoneID: String, home: String?, showsSeconds: Bool = false) -> String {
-        let local = time(date, zoneID: zoneID, showsSeconds: showsSeconds)
-        guard let home, let away = homeTime(date, zoneID: zoneID, home: home, showsSeconds: showsSeconds) else { return local }
-        return local + " (" + away + ")"
+        RecallWords.time(date, zoneID: zoneID, home: home, showsSeconds: showsSeconds)
     }
-    /// "도쿄 14:17" when the home zone's clock differs from the local one at `date`, else nil.
+    /// "도쿄 14:17" when the home zone's clock differs (`RecallWords.homeTime`).
     static func homeTime(_ date: Date, zoneID: String, home: String, showsSeconds: Bool = false) -> String? {
-        guard let here = TimeZone(identifier: zoneID), let there = TimeZone(identifier: home),
-              here.secondsFromGMT(for: date) != there.secondsFromGMT(for: date) else { return nil }
-        return zoneName(home, at: date) + " " + time(date, zoneID: home, showsSeconds: showsSeconds)
+        RecallWords.homeTime(date, zoneID: zoneID, home: home, showsSeconds: showsSeconds)
     }
-    /// The zone's city ("도쿄"), or its offset ("UTC+9") for a zone without one.
-    static func zoneName(_ zoneID: String, at date: Date) -> String {
-        let city = format(date, zoneID: zoneID, "VVV"), unknown = format(date, zoneID: "UTC", "VVV")
-        if !city.isEmpty, city != unknown, !city.contains("/") { return city }
-        let seconds = TimeZone(identifier: zoneID)?.secondsFromGMT(for: date) ?? 0
-        let hours = seconds / 3600, minutes = abs(seconds % 3600) / 60
-        return "UTC" + (seconds >= 0 ? "+" : "-") + "\(abs(hours))" + (minutes == 0 ? "" : String(format: ":%02d", minutes))
-    }
+    /// The zone's city ("도쿄"), or its offset ("UTC+9") (`RecallWords.zoneName`).
+    static func zoneName(_ zoneID: String, at date: Date) -> String { RecallWords.zoneName(zoneID, at: date) }
     /// Whether a day record's title is the one the app gave it ("여행 · 5일차 · 2030-03-15", or without the
     /// day's number), whatever number the day had then: the days are counted again when the trip's dates
     /// change, so an old number is no title of the owner's.
@@ -56,18 +46,14 @@ enum RecallText {
     static func dayAndTime(_ date: Date, zoneID: String) -> String {
         format(date, zoneID: zoneID, AppLanguage.isEnglish ? "MMM d HH:mm" : "M월 d일 HH:mm")
     }
-    static func date(_ date: Date, zoneID: String) -> String {
-        format(date, zoneID: zoneID, AppLanguage.isEnglish ? "EEEE, MMM d, yyyy" : "yyyy년 M월 d일 EEEE")
-    }
+    static func date(_ date: Date, zoneID: String) -> String { RecallWords.date(date, zoneID: zoneID) }
     /// "2030년 1월 5일 ~ 1월 9일": the year once when both ends share it.
     static func period(_ start: Date, startZone: String, _ end: Date, endZone: String) -> String {
-        let english = AppLanguage.isEnglish
-        let first = format(start, zoneID: startZone, english ? "MMM d, yyyy" : "yyyy년 M월 d일"), sameYear = format(start, zoneID: startZone, "yyyy") == format(end, zoneID: endZone, "yyyy")
-        return first + " ~ " + format(end, zoneID: endZone, english ? (sameYear ? "MMM d" : "MMM d, yyyy") : sameYear ? "M월 d일" : "yyyy년 M월 d일")
+        TripHeaderText.period(start, startZone: startZone, end, endZone: endZone)
     }
-    /// "3.2–3.11", for a row in a list of trips.
+    /// "3.2–3.11", for a row in a list of trips (`TripHeaderText.shortPeriod`).
     static func shortPeriod(_ start: Date, startZone: String, _ end: Date, endZone: String) -> String {
-        format(start, zoneID: startZone, "M.d") + "–" + format(end, zoneID: endZone, "M.d")
+        TripHeaderText.shortPeriod(start, startZone: startZone, end, endZone: endZone)
     }
     /// A day in the strip from its civil date ("2024-06-17"): "6.17" and its weekday, "월".
     static func stripDate(_ civilDay: String) -> (day: String, weekday: String) {

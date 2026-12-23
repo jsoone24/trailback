@@ -1,4 +1,6 @@
+#if canImport(Accelerate)
 import Accelerate
+#endif
 import Foundation
 
 /// Whether photos were taken at the same place, from what they show: the room, the building, the
@@ -98,7 +100,13 @@ public enum PhotoSamePlace {
         var value: Float = 0
         vDSP_distancesq(a, 1, b, 1, &value, vDSP_Length(a.count))
         let root = Double(value).squareRoot()
+        #if canImport(Vision)
         return root.isFinite ? root : nil
+        #else
+        // Off the Mac the vectors come from another model; put its distance on Vision's scale.
+        let scaled = PhotoFeatureEngines.current.map { $0.visionScaleDistance(root) } ?? root
+        return scaled.isFinite ? scaled : nil
+        #endif
     }
 
     static func sameHash(_ a: UInt64?, _ b: UInt64?) -> Bool {

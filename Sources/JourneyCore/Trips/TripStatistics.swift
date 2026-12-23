@@ -154,3 +154,25 @@ public struct TripStatistics: Equatable, Sendable {
         return value < 0 ? "-" + result : result
     }
 }
+
+public extension TripStatistics {
+    /// The analysis's hops with the mode the owner saved for them, in force now. `reviews` are the
+    /// analysis's reviews by move (`candidateID`).
+    static func savedModes(_ workspace: TripWorkspace, reviews: [UUID: [TripReviewRevision]]) -> [SavedMode] {
+        guard let analysis = workspace.analysis else { return [] }
+        return analysis.movements.compactMap { movement in
+            guard movement.end >= movement.start, let own = reviews[movement.id],
+                  let mode = HopModeHistory(reviews: own, candidateID: movement.id, analysisID: analysis.id).current else { return nil }
+            return .init(interval: DateInterval(start: movement.start, end: movement.end), mode: mode)
+        }
+    }
+
+    /// A trip's counts as its heading and the itinerary show them, made the same on every screen: the
+    /// photos less those the owner hid as off the route, the modes the owner saved, the days photos were put in.
+    init(workspace: TripWorkspace, days: [TripRecallDay], reviews: [UUID: [TripReviewRevision]], hidden: Set<UUID>,
+         placements: [UUID: String], airports: FlightAirports?) {
+        self.init(photos: workspace.photos.filter { !hidden.contains($0.id) }, days: days, savedModes: Self.savedModes(workspace, reviews: reviews),
+                  infersFlights: !workspace.unusedModes.contains(.flight), grounded: workspace.flightlessDays, placements: placements,
+                  airports: airports)
+    }
+}

@@ -1,5 +1,4 @@
 import Foundation
-import Compression
 import Testing
 @testable import JourneyCore
 
@@ -17,8 +16,7 @@ struct WorldTravelChronologyTests {
         var decoded = Data(count: 57_945_374)
         let size = decoded.withUnsafeMutableBytes { output in
             payload.withUnsafeBytes { input in
-                compression_decode_buffer(output.bindMemory(to: UInt8.self).baseAddress!, output.count,
-                    input.bindMemory(to: UInt8.self).baseAddress!, input.count, nil, COMPRESSION_LZFSE)
+                BlockCompression.decode(input, into: output, .lzfse)
             }
         }
         #expect(size == decoded.count)

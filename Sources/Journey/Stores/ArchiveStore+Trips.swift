@@ -73,51 +73,29 @@ extension ArchiveStore {
         closeRouteDrawing()
     }
     /// A photo this import added that no trip holds yet: the new trip offered after an import is proposed around it.
-    func unassignedImportedPhoto(_ report: ImportReport) -> UUID? {
-        let taken = Set(trips.flatMap(\.trip.photoIDs))
-        return report.addedPhotoIDs.first { !taken.contains($0) }
-    }
+    func unassignedImportedPhoto(_ report: ImportReport) -> UUID? { PhotoImportText.unassignedPhoto(report, trips: trips) }
     /// `anchor` names the photo whose journey a new trip proposes; without one it is the selected photo.
     func editTrip(_ existing: TripRevision? = nil, around anchor: UUID? = nil) {
-        // A library holds several trips. A new one starts from the photos that are not in a
-        // trip yet, so its suggested period is that journey and not the whole library.
-        let taken = Set(trips.flatMap(\.trip.photoIDs))
-        let unassigned = photos.filter { !taken.contains($0.id) }
-        // With every photo already in a trip, start empty rather than proposing the whole library again.
-        let candidates = trips.isEmpty ? photos : unassigned
-        // Those photos can be several journeys: the one the selected photo belongs to, or else the
-        // latest, is proposed with only its photos selected and its days in the zone it was taken in.
-        let proposal = existing == nil && !candidates.isEmpty ? snapshot.map {
-            RecallPeriodProposal.propose(photos: candidates, temporal: $0.temporal, around: anchor ?? selectedPhotoID, fallbackTimeZone: .current)
+        // The core's rules, as on every screen (`TripEditing.newTrip`): a new trip proposes the journey around
+        // the photo, among those no trip holds yet.
+        let new = existing == nil ? snapshot.map {
+            TripEditing.newTrip(photos: photos, temporal: $0.temporal, trips: trips, around: anchor ?? selectedPhotoID)
         } : nil
-        // Without an evidence-based period the editor starts with no dates rather than today.
-        let seed = proposal?.interval ?? DateInterval(start: Date(), duration: 0)
-        // A new trip starts with the location records that have readings in its suggested period.
-        let sources = existing == nil ? proposal?.interval.flatMap { interval in
-            snapshot.map { TripPhotoPeriodCatalog.overlappingSources($0.temporal, start: interval.start, end: interval.end) }
-        } ?? [] : []
-        tripDraft = TripDraft(existing: existing, start: seed.start, end: seed.end, zone: proposal?.timeZoneID,
+        let seed = new.map { DateInterval(start: $0.start, end: $0.end) } ?? DateInterval(start: Date(), duration: 0)
+        tripDraft = TripDraft(existing: existing, start: seed.start, end: seed.end, zone: new?.proposal?.timeZoneID,
             periodZones: existing.flatMap { periodZones(for: $0.trip) },
-            photos: proposal.map { Array($0.photoIDs) } ?? candidates.map(\.id), sources: Array(sources), periodProposal: proposal,
-            periodKnown: proposal?.interval != nil,
+            photos: new?.photoIDs ?? photos.map(\.id), sources: new?.sourceIDs ?? [], periodProposal: new?.proposal,
+            periodKnown: new?.periodKnown ?? false,
             unusedModes: TripDraft.loadedUnusedModes(editing: existing?.trip.id, workspace: tripWorkspace))
     }
     func saveTrip(_ draft: TripDraft, title: String, start: Date, end: Date, zone: String, photoIDs: Set<UUID>, sourceIDs: Set<UUID>,
                   unusedModes: Set<TravelMode>?) {
         guard let session else { return }
-        // Only the modes not used changed: the trip itself is not saved again, so its analysis stands.
-        let current = trips.first { $0.trip.id == draft.existingTripID }?.trip
-        let unchanged = current.map { $0.title == title.trimmingCharacters(in: .whitespacesAndNewlines) && $0.start == start && $0.end == end
-            && $0.timeZoneID == zone && Set($0.photoIDs) == photoIDs && Set($0.evidenceSourceIDs) == sourceIDs } ?? false
+        let current = trips.first { $0.trip.id == draft.existingTripID }
         perform(failure: String(localized: "여행을 저장하지 못했습니다")) {
-            let revision: TripRevision
-            if unchanged, let existing = self.trips.first(where: { $0.trip.id == draft.existingTripID }) { revision = existing }
-            else {
-                revision = try await session.saveTrip(id: draft.existingTripID, title: title, start: start, end: end, timeZoneID: zone, photoIDs: Array(photoIDs), evidenceSourceIDs: Array(sourceIDs))
-            }
-            if let unusedModes { try await session.saveTripUnusedModes(tripID: revision.trip.id, modes: unusedModes) }
-            // Photos without a recorded time zone get the trip's, so they appear on its days.
-            _ = try await session.assumeTripTimeZoneForUnzonedPhotos(tripID: revision.trip.id)
+            // The core's save, as on every screen (`TripEditing.save`).
+            let revision = try await TripEditing.save(session: session, current: current, title: title, start: start, end: end, zone: zone,
+                                                      photoIDs: photoIDs, sourceIDs: sourceIDs, unusedModes: unusedModes)
             try await self.reloadSnapshot(session)
             self.selectedTripID = revision.trip.id
             self.selectedTripAnalysisID = nil
@@ -238,37 +216,9 @@ extension ArchiveStore {
     }
     nonisolated private static func journalTimeline(photoIDs: [UUID], zoneID: String, workspace: TripWorkspace?, library: [PhotoRecord],
                                                     zoneDays: [TripRecallDay]?) -> [JournalCell] {
-        let moments = Dictionary(uniqueKeysWithValues: (workspace?.photos ?? []).map { ($0.id, $0) })
+        // The core's rules, as on every screen (JournalTimeline).
         let records = Dictionary(library.map { ($0.id, $0.metadata) }, uniquingKeysWith: { first, _ in first })
-        let placements: [UUID: GeoCoordinate] = workspace.map { PhotoFixFusion.placements($0.photos) { records[$0] } } ?? [:]
-        let timed = photoIDs.compactMap { id -> (UUID, Date, GeoCoordinate?)? in
-            guard let moment = moments[id], let time = moment.time else { return nil }
-            let place: GeoCoordinate? = placements[id] ?? moment.coordinate
-            return (id, time, place)
-        }.sorted { $0.1 < $1.1 }
-        var groups: [[(UUID, Date, GeoCoordinate?)]] = []
-        for item in timed {
-            if let last = groups.last?.last, item.1.timeIntervalSince(last.1) <= 30 * 60,
-               !(last.2.flatMap { a in item.2.map { GeoMath.distance(a, $0) > 400 } } ?? false) {
-                groups[groups.count - 1].append(item)
-            } else { groups.append([item]) }
-        }
-        // The same local clock the itinerary shows at that moment (a flight day changes zone), as
-        // `recallDisplayZone(at:in:)` reads it.
-        let zone = { (date: Date) -> String in
-            guard let workspace else { return zoneID }
-            let fallback = workspace.revision.trip.timeZoneID
-            return zoneDays?.first(where: { $0.contains(date) })?.timeZoneID(at: date, fallback: fallback) ?? fallback
-        }
-        let format = { (date: Date) in RecallText.time(date, zoneID: zone(date)) }
-        var cells = groups.map { group -> JournalCell in
-            let first = group[0].1, last = group[group.count - 1].1
-            let title = group.count == 1 || format(first) == format(last) ? format(first) : "\(format(first))–\(format(last))"
-            return JournalCell(kind: .photoGroup, title: title, photoIDs: group.map(\.0), coverPhotoID: group[0].0, origin: .sourceDraft)
-        }
-        let untimed = photoIDs.filter { moments[$0]?.time == nil }
-        if !untimed.isEmpty { cells.append(JournalCell(kind: .photoGroup, title: "시각 미확인", photoIDs: untimed, coverPhotoID: untimed[0], origin: .sourceDraft)) }
-        return cells
+        return JournalTimeline.cells(photoIDs: photoIDs, zoneID: zoneID, workspace: workspace, metadata: { records[$0] }, zoneDays: zoneDays)
     }
     /// Saves the mode the owner chose for one hop. The mode is written where the plan reads it back: a
     /// saved stage keeps its own mode, any other hop keeps it as a reviewed choice,
@@ -1016,9 +966,8 @@ extension ArchiveStore {
                 self.journalWorkspace = workspace; self.journalState = state
                 self.editJournal()
                 guard let draft = self.journalEditorDraft else { return }
-                if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    draft.title = String(localized: "\(String(describing: self.tripWorkspace?.revision.trip.title ?? String(localized: "여행"))) · \(String(describing: day.number))일차")
-                }
+                let opened = JournalItineraryTitle.opened(draft.title, tripTitle: self.tripWorkspace?.revision.trip.title, dayNumber: day.number)
+                if opened != draft.title { draft.title = opened }
                 // Photos other than those grouped (writing kept from before) go in one block instead.
                 if draft.notebook == nil { try draft.enableNotebook(timeline: timeline) }
                 // Each photo block of the owner's is one run of the day's photos in capture order again.

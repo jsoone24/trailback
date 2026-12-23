@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 extension LibrarySession {
     /// User-selected replacement; verify every present recorded file before changing access.
@@ -8,10 +10,10 @@ extension LibrarySession {
         guard let source = try database.sources().first(where: { $0.id == sourceID }) else {
             throw LibraryError.unavailable(String(localized: "등록된 사진 폴더를 찾을 수 없습니다"))
         }
-        let root = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let root = Self.usableFolder(folder)
         let access = ScopedAccess(root)
         defer { withExtendedLifetime(access) {} }
-        guard root != url.standardizedFileURL.resolvingSymlinksInPath(), !root.path.hasPrefix(url.path + "/") else {
+        guard !SafePath.isSameOrInside(root, of: url.standardizedFileURL.resolvingSymlinksInPath()), !SafePath.isSameOrInside(root, of: url) else {
             throw LibraryError.unsafePath(String(localized: "보관함 폴더를 사진 원본 폴더로 선택할 수 없습니다."))
         }
         let registered = try database.photos().filter { $0.sourceID == sourceID }
@@ -97,7 +99,7 @@ extension LibrarySession {
 
     private static func relinkCheck(_ photo: PhotoRecord, under root: URL, digest: (URL) throws -> String) throws -> FileFingerprint? {
         let file = try SafePath.resolve(photo.relativePath, under: root)
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        guard WindowsFileGuard.fileExists(file) else { return nil }
         let before = try FileFingerprint.read(file)
         guard before.bytes == photo.fingerprint.bytes else {
             throw LibraryError.sourceRelink(String(localized: "\(String(describing: photo.filename)) 파일 크기가 다릅니다. 원래 사진이 있는 폴더를 선택하세요."))

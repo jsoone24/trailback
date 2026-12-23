@@ -87,9 +87,9 @@ public enum OfflineStoreAccess {
             let attempt = await DriveProbe.run(volume: queues + drive(of: url), timeout: patience) { abandoned -> Attempt<Store> in
                 if abandoned() { return .missing }
                 // The plain open is the call macOS holds back; it says why a file cannot be read.
-                let descriptor = Darwin.open(url.path, O_RDONLY)
+                let descriptor = systemOpen(url.path, O_RDONLY)
                 guard descriptor >= 0 else { return errno == EPERM || errno == EACCES ? .denied : .missing }
-                Darwin.close(descriptor)
+                systemClose(descriptor)
                 do { return .opened(try open(url)) } catch {
                     return Self.isPermission(error) ? .denied : .missing
                 }

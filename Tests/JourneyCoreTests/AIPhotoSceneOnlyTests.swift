@@ -47,7 +47,7 @@ struct AIPhotoSceneOnlyTests {
         #expect(throws:(any Error).self) { try OllamaPhotoAnalysis.decodeScene(withText,expectedModel:report.model.name,templateVersion:"unknown") }
     }
 
-    @Test func sceneOnlyHistoryReviewCorrelationAndPlaceReferenceSurviveReopen() async throws {
+    @Test(.enabled(if: EngineAvailability.textRecognition)) func sceneOnlyHistoryReviewCorrelationAndPlaceReferenceSurviveReopen() async throws {
         let fixture=try ArchiveFixture(); defer { fixture.clean() }
         let (library,input,_,report)=try await AIPhotoPersistenceTests().setup(fixture)
         let prepared=try OllamaPhotoAnalysis.prepareSceneOnly(input:input,report:report,endpoint:URL(string:"http://127.0.0.1:11434")!)

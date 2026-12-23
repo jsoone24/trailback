@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// How the routing steps share out their work. Everything they compute in parallel is a function of
 /// inputs the one-at-a-time order would have given, is put back in that order, and is written by the
@@ -131,7 +133,7 @@ public enum ParallelWork {
         let flag = cancel ?? CancelFlag()
         let work = Work(items: items, transform: transform)
         // The caller's task is cancelled from outside; only its own thread can tell, so it passes it on.
-        let caller = Thread.current
+        nonisolated(unsafe) let caller = Thread.current
         DispatchQueue.concurrentPerform(iterations: width) { _ in
             while true {
                 if observesTask, Thread.current == caller, Task.isCancelled { flag.set() }

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import JourneyCore
 
+// Bound to Vision feature prints and their distances.
+#if canImport(Vision)
 struct NativePhotoFeatureCacheTests {
     @Test func reusableFeatureIsBoundToExactPreviewAndConfigurationWithoutMetadataWrites() throws {
         let fixture = try ArchiveFixture();defer { fixture.clean() }
@@ -81,3 +83,4 @@ struct NativePhotoFeatureCacheTests {
     }
 
 }
+#endif

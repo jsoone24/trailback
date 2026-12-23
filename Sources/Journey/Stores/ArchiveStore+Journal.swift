@@ -119,8 +119,7 @@ extension ArchiveStore {
         // Each photo block of the owner's is saved as one run of the day's photos in capture order.
         if let times = runTimes(for: draft.day) { draft.normalizeRuns(times: times) }
         // A day record always has a title: one left empty takes the day's own.
-        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "\(tripWorkspace?.revision.trip.title ?? String(localized: "여행")) · \(draft.day.displayDate)" : draft.title
+        let title = JournalItineraryTitle.saved(draft.title, tripTitle: tripWorkspace?.revision.trip.title, displayDate: draft.day.displayDate)
         // Writing in the itinerary saves as you go; that must not lock the window each time. Nor does a
         // save while a route is worked out, which leaves day records alone: it goes in after that step.
         let locks = (close || navigation != "trips") && !(isBusy && busyWorkSparesJournals)
@@ -194,13 +193,8 @@ extension ArchiveStore {
         guard journalRecoveryDraft === draft, let latest = state.revision(for: draft.day.id) else { return false }
         journalState = state
         guard latest.id != draft.baseline.id else { return true }
-        let byID = Dictionary(state.revisions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var revision: JournalRevision? = latest
-        while let current = revision, current.id != draft.baseline.id {
-            guard current.origin != .humanEdit else { return false }
-            revision = current.supersedesID.flatMap { byID[$0] }
-        }
-        guard revision != nil else { return false }
+        // The core's rule (JournalSnapshot.followsWithoutWriting).
+        guard state.followsWithoutWriting(journalID: draft.day.id, from: draft.baseline.id) else { return false }
         let before = Set(draft.baseline.photoIDs), now = Set(latest.photoIDs)
         draft.rebase(on: latest, removing: before.subtracting(now), adding: now.subtracting(before))
         if journalWorkspace?.day.id == draft.day.id { journalWorkspace = try await session.journalWorkspace(journalID: draft.day.id) }

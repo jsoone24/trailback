@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Journey
+import JourneyCore
 
 /// The itinerary's own words for a day: a photo group's span, a time zone change and the line that
 /// asks for the day's record. Synthetic times only.

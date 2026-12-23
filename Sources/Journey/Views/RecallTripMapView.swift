@@ -171,29 +171,16 @@ struct RecallTripMapView: View {
         let key = "\(hasher.finalize()):\(workspace.revision.id):\(onlinePane):\(scopeKey):\(cutoff?.timeIntervalSince1970 ?? -1)"
         let chosen = presentation.cached("online-lines:" + key, generation: store.recallMapGeneration) {
             let stored = layers(in: visibleDays, key: scopeKey).filter { $0.kind != .sampleTrace && $0.geometry.count >= 2 }
-            let rail = railIntervals
             let previewing = Set(overrides.keys)
-            let overview = overview
-            func overlaps(_ line: AppleRecallRouteLine, _ start: Date, _ end: Date) -> Bool { start < line.end && end > line.start }
-            // A mode the owner is trying out is always shown; it replaces the other guesses for that hop.
-            // A flight the app guessed for one move is left to the links, which draw the whole flight.
-            let shown = all.filter { line in
-                line.isVisible(in: visibleDays, through: nil) && (previewing.contains(line.requestID) || !rail.contains { overlaps(line, $0.start, $0.end) })
-                    && !AppleRecallRouteLine.leftToLinks(line, chosen: directions.chosenFlight(line))
-            }
-            // A stored route already covers that time; drawing the line too would double it. A boat on the
-            // water or a 기타 move takes the place of a saved road guess where it runs over all of it.
-            let replacing = shown.filter { line in
-                AppleRecallRouteLine.drawnHere(line) && (previewing.contains(line.requestID)
-                    || !stored.contains { !AppleRecallRouteLine.mayReplace($0) && overlaps(line, $0.start, $0.end) })
-            }
-            let replaced = AppleRecallRouteLine.replacedGuesses(stored, by: replacing, previewing: overview ? [] : previewing)
-            let kept = stored.filter { !replaced.contains($0.id) }
-            let lines = shown.filter { line in
-                let mayTakeAGuessesPlace = AppleRecallRouteLine.drawnHere(line)
-                return line.isVisible(in: visibleDays, through: cutoff) && (previewing.contains(line.requestID) ||
-                    !(mayTakeAGuessesPlace ? kept : stored).contains { overlaps(line, $0.start, $0.end) })
-            }
+            // Picked by the core's rules, as on every screen (RecallLocalLines.shown).
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let picked = RecallLocalLines.shown(all.map(\.local), stored: stored, rail: railIntervals.map { DateInterval(start: $0.start, end: $0.end) },
+                previewing: previewing, replacingPreview: overview ? [] : previewing,
+                inScope: { byID[$0.id]?.isVisible(in: visibleDays, through: nil) ?? false },
+                reached: { byID[$0.id]?.isVisible(in: visibleDays, through: cutoff) ?? false },
+                chosenFlight: { line in byID[line.id].map(directions.chosenFlight) ?? false })
+            let lines = picked.lines.compactMap { byID[$0.id] }
+            let replaced = picked.replaced
             // Flights the owner chose for moves that meet are one flight, the move between them part of it.
             return (lines: directions.joiningFlights(lines), replaced: replaced)
         }
@@ -296,27 +283,15 @@ struct RecallTripMapView: View {
     }
     /// The moves the owner saved as one of `modes`; with `other`, the 기타 moves too (`RecallOtherMode`).
     private func savedMovements(_ modes: Set<TravelMode>, other: Bool = false) -> [DateInterval] {
-        guard let analysis = workspace.analysis else { return [] }
-        let latest = Dictionary((store.snapshot?.trips.reviews ?? []).filter { $0.analysisID == analysis.id }.map { ($0.candidateID, $0) },
-            uniquingKeysWith: { _, newer in newer })
-        return analysis.movements.filter { movement in
-            guard let review = latest[movement.id] else { return false }
-            return review.decision == .accepted && (modes.contains(review.mode) || other && RecallOtherMode.isOther(review)) && movement.end > movement.start
-        }.map { DateInterval(start: $0.start, end: $0.end) }
+        RecallSavedMoves.intervals(analysis: workspace.analysis, reviews: store.snapshot?.trips.reviews ?? [], modes: modes, other: other)
     }
     nonisolated private static func coveredByRail(_ start: Date, _ end: Date, in rail: [DateInterval]) -> Bool {
-        rail.contains { $0.start <= start.addingTimeInterval(60) && $0.end >= end.addingTimeInterval(-60) }
+        RecallMapDayLayers.coveredByRail(start, end, in: rail)
     }
-    /// `transform` of every item, joined in the order of `items`, worked on side by side in runs of at
-    /// least `minimum` items (fewer items stay on the calling thread). Only for pure work over the
-    /// values handed in: nothing of the view is read off the main actor.
+    /// `transform` of every item, joined in the order of `items`, worked on side by side in runs (`RecallMapDayLayers.flatMapInRuns`).
     nonisolated static func flatMapInRuns<Item, Result>(_ items: [Item], minimum: Int, width: Int = RoutingTuning.workers,
                                                         _ transform: (Item) -> [Result]) -> [Result] {
-        let run = max(minimum, items.count / (max(1, width) * 4) + 1)
-        guard items.count > run else { return items.flatMap(transform) }
-        let starts = Array(stride(from: 0, to: items.count, by: run))
-        return ParallelWork.mapInOrder(starts, width: width) { start in items[start..<min(start + run, items.count)].flatMap(transform) }
-            .flatMap { $0 }
+        RecallMapDayLayers.flatMapInRuns(items, minimum: minimum, width: width, transform)
     }
     /// The stored routes in the shown days, split by day. A redraw reads them a dozen times; they are
     /// made once per change of the trip's map data (which also follows the train rides), of the shown
@@ -332,26 +307,13 @@ struct RecallTripMapView: View {
         return presentation.cached(key, generation: store.recallMapGeneration) { dayLayers(rail: rail, scope: scope) }
     }
     private func dayLayers(rail: [DateInterval], scope: RecallMapDayScope) -> [RecallMapLayer] {
-        let shown = (map?.layers ?? []).filter {
-            (!workspace.isAnalysisStale || $0.kind == .sampleTrace) && !$0.isUnreviewedFlightHop &&
-            !($0.kind == .unreviewedHypothesis && Self.coveredByRail($0.start, $0.end, in: rail)) &&
-            scope.overlaps(start:$0.start,end:$0.end)
-        }
-        return Self.splitByDay(shown, days: days, scope: scope)
+        // The rules every screen reads (RecallMapDayLayers).
+        RecallMapDayLayers.shown(map?.layers ?? [], days: days, rail: rail, stale: workspace.isAnalysisStale, scope: scope)
     }
-    /// Each layer on the day it falls in, a recorded track cut into its days' parts. The layers read
-    /// nothing of one another: worked on side by side in runs, joined in their order.
+    /// Each layer on the day it falls in (`RecallMapDayLayers.splitByDay`).
     nonisolated static func splitByDay(_ layers: [RecallMapLayer], days: [TripRecallDay], scope: RecallMapDayScope,
                                        width: Int = RoutingTuning.workers, minimum: Int = 32) -> [RecallMapLayer] {
-        flatMapInRuns(layers, minimum: minimum, width: width) { layer -> [RecallMapLayer] in
-            let key = days.first { $0.contains(layer.start) }?.id
-            let last = days.first { $0.contains(max(layer.start, layer.end.addingTimeInterval(-0.001))) }?.id
-            if key == last { return [layer.displaying(dayKey: key)] }
-            // A recorded track is drawn day by day from its records' times; a route without them that
-            // ends on a later day than it starts stays a several-day route (no day colour).
-            guard layer.pointTimes != nil else { return [layer.displaying(dayKey: nil)] }
-            return layer.dayParts(days).filter { scope.overlaps(start: $0.start, end: $0.end) }
-        }
+        RecallMapDayLayers.splitByDay(layers, days: days, scope: scope, width: width, minimum: minimum)
     }
     /// Inferred train rides in the shown days, up to the time being looked back at.
     private var visibleInferredRail: [RecallRailLine] {
@@ -581,23 +543,9 @@ struct RecallTripMapView: View {
     /// Each run keeps the pieces it was joined from (`ConnectorLine.pieces`), so a click opens the piece under the pointer.
     private func runs(_ lines: [(id: String, kind: RecallConnector.Kind, mode: TravelMode?, start: Date, end: Date, parts: [[GeoCoordinate]], pieces: [RecallLinePiece])],
         prefix: String) -> [ConnectorLine] {
-        var runs: [(id: String, kind: RecallConnector.Kind, mode: TravelMode?, day: TripRecallDay?, start: Date, end: Date, geometry: [GeoCoordinate], pieces: [RecallLinePiece])] = []
-        var lastDay: TripRecallDay?
-        for line in lines.sorted(by: { $0.start < $1.start }) {
-            if lastDay?.contains(line.start) != true { lastDay = days.first { $0.contains(line.start) } }
-            for (index, part) in line.parts.enumerated() where part.count >= 2 {
-                if var run = runs.last, run.kind == line.kind, run.mode == line.mode, run.day?.id == lastDay?.id, let end = run.geometry.last,
-                   let first = part.first, GeoMath.distance(end, first) < 1 {
-                    run.geometry.append(contentsOf: part.dropFirst())
-                    run.end = max(run.end, line.end)
-                    // A line split at the antimeridian adds its pieces once.
-                    if index == 0 || run.pieces.last != line.pieces.last { run.pieces.append(contentsOf: line.pieces) }
-                    runs[runs.count - 1] = run
-                } else {
-                    runs.append(("\(line.id):\(index)", line.kind, line.mode, lastDay, line.start, line.end, part, line.pieces))
-                }
-            }
-        }
+        // The core's rules, as on every screen (RecallMapRuns).
+        let runs = RecallMapRuns.join(lines.map { .init(id: $0.id, kind: $0.kind, mode: $0.mode, start: $0.start, end: $0.end, parts: $0.parts, pieces: $0.pieces) },
+                                      days: days)
         let tolerance = lineTolerance
         var points = presentation.mapLines(runs.map { (key: "\(prefix):\($0.id)", geometry: $0.geometry) }, generation: store.recallMapGeneration,
             tolerance: tolerance)[...]

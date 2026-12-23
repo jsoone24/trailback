@@ -40,7 +40,7 @@ extension LibrarySession {
                 if searched > 4 { notes.append(String(localized: "가까운 정류장·역이 있는 최신4개 시간표 자료로 대조 범위를 제한했습니다.")); break }
                 digests[source.id.uuidString] = source.contentDigest
                 var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: feed.timeZoneID) ?? .gmt
-                let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = calendar.timeZone; formatter.dateFormat = "yyyyMMdd"
+                let formatter = ZoneFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = calendar.timeZone; formatter.dateFormat = "yyyyMMdd"
                 let days = [-1, 0, 1].compactMap { calendar.date(byAdding: .day, value: $0, to: first.timestamp) }.map { formatter.string(from: $0) }
                 var missingShape = false, incompatibleDuration = false
                 for from in starts { for to in ends where from.id != to.id { for day in days {

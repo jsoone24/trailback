@@ -1,6 +1,13 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import Testing
 @testable import JourneyCore
 

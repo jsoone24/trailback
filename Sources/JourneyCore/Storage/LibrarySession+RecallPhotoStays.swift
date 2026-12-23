@@ -19,23 +19,36 @@ extension LibrarySession {
         // changes then (a road proposal is no part of it): the default reading is kept while the library,
         // the setting and the kept features stay as they were.
         guard readings == nil, borderline == nil, !workspace.isHistorical else { return try readRecallPhotoStays(workspace: workspace, readings: readings, borderline: borderline) }
+        var keyTrace = SnapshotStepTrace("stays key")
         let uses = usesPhotoContent()
-        let key = RoutingMemo.StaysKey(workspace: .init(workspace), usesContent: uses,
+        keyTrace.step("setting")
+        let workspaceKey = RoutingMemo.WorkspaceIdentity(workspace)
+        keyTrace.step("workspace key")
+        let key = RoutingMemo.StaysKey(workspace: workspaceKey, usesContent: uses,
             features: uses ? SharedPhotoFeatureStore.key(of: SharedPhotoFeatureStore.cacheURL(library: url)) : nil)
+        keyTrace.step("feature key")
         return try remembered(\.stays, key: key, same: ==) { try readRecallPhotoStays(workspace: workspace, readings: nil, borderline: nil) }
     }
 
     private func readRecallPhotoStays(workspace: TripWorkspace, readings: [String: PhotoSamePlace.Reading]?,
         borderline: ((UUID, UUID, Double?) -> Void)?) throws -> [RecallPhotoStays.Stay] {
-        let state = try readJournals()
+        var trace = SnapshotStepTrace("stays")
+        let state = try journalsOfTrip(workspace.revision.trip.id)
+        trace.step("journals")
         let cells = state.days.filter { $0.tripID == workspace.revision.trip.id }.flatMap { state.revision(for: $0.id)?.cells ?? [] }
         let photoIDs = Set(workspace.observations.compactMap(\.recallPhotoID))
         let judge = usesPhotoContent()
             ? samePlaceStayJudge(photoIDs: photoIDs, readings: try readings ?? samePlaceReadings(), borderline: borderline) : nil
+        trace.step("same-place judge")
         // Inside or outside, as the local model read each photo: going into a building after a pause is a visit of its own.
         let settings = usesPhotoContent() ? try photoScenes(ids: photoIDs).compactMapValues(RecallPhotoStays.Setting.init(scene:)) : [:]
-        return Self.recallPhotoStays(observations: workspace.observations, cells: cells,
-            trustedPhotoIDs: try trustedRecordedPhotoIDs(tripID: workspace.revision.trip.id), settings: settings, looksLikeStay: judge)
+        trace.step("scenes")
+        let trusted = try trustedRecordedPhotoIDs(tripID: workspace.revision.trip.id)
+        trace.step("trusted photos")
+        let stays = Self.recallPhotoStays(observations: workspace.observations, cells: cells,
+            trustedPhotoIDs: trusted, settings: settings, looksLikeStay: judge)
+        trace.step("stays \(stays.count)")
+        return stays
     }
 
     /// The stays of `observations`, with the owner's photo blocks among `cells`. A photo whose place the

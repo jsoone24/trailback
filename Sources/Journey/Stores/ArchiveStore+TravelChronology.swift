@@ -31,21 +31,8 @@ extension ArchiveStore {
     /// in: photos the app placed (not those on a flight line), photos the owner pinned, a ticket's airports.
     func recallInferredPlaces(_ workspace: TripWorkspace) -> [TripTravelChronology.InferredPlace] {
         guard placementsReadTripID == workspace.revision.trip.id else { return [] }
-        var places: [TripTravelChronology.InferredPlace] = []
-        let flown = flightPathPhotoIDs
-        for photo in workspace.photos {
-            guard let time = photo.time else { continue }
-            if let placed = photoEstimates[photo.id], !flown.contains(photo.id), !placed.isNullIsland {
-                places.append(.init(id: photo.id, time: time, coordinate: placed))
-            } else if photo.locationBasis == .humanAnchor, let pinned = photo.coordinate, !pinned.isNullIsland {
-                places.append(.init(id: photo.id, time: time, coordinate: pinned))
-            }
-        }
-        for flight in ticketFlights {
-            places.append(.init(id: flight.ticket.readingID(0), time: flight.tookOff, coordinate: flight.ticket.origin))
-            places.append(.init(id: flight.ticket.readingID(1), time: flight.landed, coordinate: flight.ticket.destination))
-        }
-        return places.sorted { $0.time != $1.time ? $0.time < $1.time : $0.id.uuidString < $1.id.uuidString }
+        return TripPhotoPlacements.inferredPlaces(photos: workspace.photos, estimates: photoEstimates, flown: flightPathPhotoIDs,
+                                                  ticketFlights: ticketFlights)
     }
     private func recallChronologyBuild(for workspace: TripWorkspace) -> RecallChronologyBuild {
         let inferred = recallInferredPlaces(workspace)
@@ -204,20 +191,10 @@ extension ArchiveStore {
                 let relevant = Set(comparisons.flatMap { ($0.first.photos + $0.second.photos).map(\.id) })
                 let metadata = Dictionary(inputs.lazy.filter { relevant.contains($0.id) }.map { ($0.id, $0.metadata) },
                                           uniquingKeysWith: { first, _ in first })
-                var uncertain = excluded
-                for comparison in comparisons {
-                    for side in [AirportPhotoClockComparison.Boundary.departure, .arrival] {
-                        if let run = comparison.repeatedPosition(at: side, metadata: metadata, excluding: excluded) {
-                            uncertain.formUnion(run.photos.map(\.id))
-                        }
-                    }
-                }
-                // The original pins and times stay intact. These repetitions cannot establish
-                // an airport chapter or an airport location for neighboring GPS-less photos.
-                let chapters = try RecallAirportChapter.index(photos: workspace.photos, days: days,
-                    catalog: catalog.get(), excluding: uncertain)
-                // A name only, from the same positions the chapters trust: a repeated position is no evidence of either.
-                return (chapters, try RecallAirportChapter.locatedAirports(photos: workspace.photos, catalog: catalog.get(), excluding: uncertain))
+                // The core's rules, as on every screen (RecallTripAirports).
+                let airports = try RecallTripAirports.make(workspace: workspace, days: days, catalog: catalog.get(), comparisons: comparisons,
+                                                           metadata: metadata, excluded: excluded)
+                return (airports.chapters, airports.located)
             }
             let chapters = try? await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
             guard !Task.isCancelled, recallChronologyKey == key, recallChronologyRequest == request else { return }

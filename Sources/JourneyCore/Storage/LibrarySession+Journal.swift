@@ -3,7 +3,52 @@ import Foundation
 extension LibrarySession {
     public func journalSnapshot() throws -> JournalSnapshot {
         try database.execute("BEGIN DEFERRED")
-        do { let result = try readJournals(); try database.execute("COMMIT"); return result }
+        do {
+            // The stamp is read inside the read transaction, so it names the state the rows are read from.
+            var trace = SnapshotStepTrace("journal")
+            let stamp = try? database.readSnapshot()
+            if let stamp, let cached = journalSnapshotCache, cached.stamp == stamp {
+                try database.execute("COMMIT"); trace.step("kept"); return cached.snapshot
+            }
+            trace.step(stamp == nil ? "no stamp" : journalSnapshotCache == nil ? "first read" : "stamp changed")
+            let result = try readJournals()
+            trace.step("read \(result.days.count) days, \(result.revisions.count) revisions")
+            journalSnapshotCache = stamp.map { ($0, result) }
+            try database.execute("COMMIT")
+            return result
+        }
+        catch { try? database.execute("ROLLBACK"); throw error }
+    }
+    /// The journals as `journalSnapshot` keeps them: for a read already inside a transaction (the stays, read with the trip), so the day's
+    /// first itinerary does not decode the same rows again. The stamp names the state the rows are read from.
+    func journalsSharingCache() throws -> JournalSnapshot {
+        let stamp = try? database.readSnapshot()
+        if let stamp, let cached = journalSnapshotCache, cached.stamp == stamp { return cached.snapshot }
+        let result = try readJournals()
+        if let stamp { journalSnapshotCache = (stamp, result) }
+        return result
+    }
+    /// The trip's day records with their newest revision only (what the stays and the written days read): when the whole
+    /// snapshot is already kept it is that, else the older revisions of every day of every trip are not decoded.
+    func journalsOfTrip(_ tripID: UUID) throws -> JournalSnapshot {
+        let stamp = try? database.readSnapshot()
+        if let stamp, let cached = journalSnapshotCache, cached.stamp == stamp { return cached.snapshot }
+        if let stamp, let cached = tripJournalCache, cached.stamp == stamp, cached.tripID == tripID { return cached.snapshot }
+        let days = try database.entities("journalDay", as: JournalDay.self).filter { $0.tripID == tripID }
+        let snapshot = JournalSnapshot(days: days, revisions: try database.latestJournalRevisions(journalIDs: Set(days.map(\.id))))
+        if let stamp { tripJournalCache = (stamp, tripID, snapshot) }
+        return snapshot
+    }
+    /// `journalSnapshot` for the one trip's days, each with its newest revision only (`journalsOfTrip`): for a read that asks for nothing else.
+    public func journalSnapshot(ofTrip tripID: UUID) throws -> JournalSnapshot {
+        try database.execute("BEGIN DEFERRED")
+        do { let result = try journalsOfTrip(tripID); try database.execute("COMMIT"); return result }
+        catch { try? database.execute("ROLLBACK"); throw error }
+    }
+    /// The days of the trip that hold the owner's own words (`JournalSnapshot.writtenDays`), from the trip's newest revisions alone.
+    public func writtenJournalDays(tripID: UUID) throws -> Set<String> {
+        try database.execute("BEGIN DEFERRED")
+        do { let days = try journalsOfTrip(tripID).writtenDays(tripID: tripID); try database.execute("COMMIT"); return days }
         catch { try? database.execute("ROLLBACK"); throw error }
     }
     func readJournals() throws -> JournalSnapshot {

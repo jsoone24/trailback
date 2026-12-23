@@ -1,6 +1,8 @@
 import Testing
 import Foundation
+#if canImport(MapKit)
 import MapKit
+#endif
 import SwiftUI
 @testable import Journey
 @testable import JourneyCore

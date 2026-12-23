@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import JourneyCore
 
+#if !os(Windows)
 struct OllamaPreparedCallTests {
     func prepared(endpoint: URL) async throws -> AIPreparedPhotoRequest {
         try await OllamaPhotoAnalysis.prepareScene(input: OllamaPhotoAnalysisTests().input(), report: OllamaPhotoAnalysisTests().report(), endpoint: endpoint)
@@ -45,3 +46,4 @@ struct OllamaPreparedCallTests {
         #expect(server.bodies.isEmpty)
     }
 }
+#endif

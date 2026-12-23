@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(PDFKit)
 import PDFKit
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -145,6 +147,7 @@ struct FerryAnchorPreviewTests {
         #expect(try await reopened.ferryAnchorReviewHistory(tripID: tripID).count == 2)
     }
 
+#if canImport(PDFKit)
     @Test func departureDayDiscoversMidnightCrossingWithoutChangingEvidence() async throws {
         let fixture = try ArchiveFixture()
         defer { fixture.clean() }
@@ -292,4 +295,5 @@ struct FerryAnchorPreviewTests {
         let history = try await reopened.ferryAnchorReviewHistory(tripID: tripID)
         #expect(history.count == 2 && history.last?.supersedesID == review.id)
     }
+#endif
 }

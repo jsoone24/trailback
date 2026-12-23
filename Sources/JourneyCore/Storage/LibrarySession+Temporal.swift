@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 extension LibrarySession {
     /// Decoding the whole library's evidence is most of a trip workspace's cost. The decoded state is
@@ -10,13 +10,41 @@ extension LibrarySession {
         }
     }
 
-    private func readTemporalSnapshot(includePhotoGPS: Bool) throws -> TemporalSnapshot {
+    /// What a trip's workspace reads: the evidence with photo positions, but the points only of the sources the trip names (the
+    /// other sources' points are never looked at there, and a big library's photo positions are most of its rows).
+    func temporalSnapshot(tripSources: Set<UUID>) throws -> TemporalSnapshot {
+        try remembered(\.tripTemporal, key: tripSources, ignoringReadings: true, same: ==) {
+            try readTemporalSnapshot(includePhotoGPS: true, pointSources: tripSources)
+        }
+    }
+
+    /// The evidence sources alone, with photo evidence (what a check of a name or id needs).
+    func evidenceSourceRecords() throws -> [EvidenceSource] { try database.entities("evidenceSource", as: EvidenceSource.self) }
+
+    private func readTemporalSnapshot(includePhotoGPS: Bool, pointSources: Set<UUID>? = nil) throws -> TemporalSnapshot {
+        var trace = SnapshotStepTrace("temporal")
         let sources = try database.entities("evidenceSource", as: EvidenceSource.self)
+        trace.step("sources \(sources.count)")
         let managedIDs = Set(sources.filter { $0.kind.isPhotoEvidence }.map(\.id)), known = Set(sources.map(\.id))
+        // A reviewed position rests on the points of the source its estimate names, whichever trip holds that source.
+        let locations = try database.entities("locationRevision", as: PhotoLocationRevision.self)
+        trace.step("location revisions \(locations.count)")
+        let allPoints = try pointSources.map { wanted in
+            try database.trackPoints(onlySources: wanted.union(locations.compactMap { $0.estimate?.sourceID }).intersection(known))
+        } ?? (includePhotoGPS ? try database.trackPoints()
+            // Only the points of the other sources are kept below (a point of an unknown source is dropped), so those sources are asked
+            // for by name: the index on the source finds their few rows, where "every source but the photos'" read the whole table.
+            : try database.trackPoints(onlySources: known.subtracting(managedIDs)))
+        trace.step("track points \(allPoints.count)")
         // A point whose source record could not be read has no source to say what it is; it is left out with it.
-        return try TemporalSnapshot(sources: sources.filter { includePhotoGPS || !$0.kind.isPhotoEvidence },
-            points: database.trackPoints().filter { known.contains($0.sourceID) && (includePhotoGPS || (!managedIDs.contains($0.sourceID) && !$0.origin.isPhotoEvidence)) },
-            clockRevisions: database.entities("clockRevision", as: ClockRevision.self), locationRevisions: database.entities("locationRevision", as: PhotoLocationRevision.self), intervals: database.entities("semanticInterval", as: SemanticInterval.self))
+        let points = allPoints.filter { known.contains($0.sourceID) && (includePhotoGPS || (!managedIDs.contains($0.sourceID) && !$0.origin.isPhotoEvidence)) }
+        trace.step("point filter \(points.count)")
+        let clocks = try database.entities("clockRevision", as: ClockRevision.self)
+        trace.step("clock revisions \(clocks.count)")
+        let intervals = try database.entities("semanticInterval", as: SemanticInterval.self)
+        trace.step("intervals \(intervals.count)")
+        return TemporalSnapshot(sources: sources.filter { includePhotoGPS || !$0.kind.isPhotoEvidence },
+            points: points, clockRevisions: clocks, locationRevisions: locations, intervals: intervals)
     }
 
     /// Explicit upgrade of retained raw Timeline data; existing point IDs and corrections stay intact.
@@ -354,5 +382,19 @@ extension LibrarySession {
             clockRevisionID: snapshot.clockRevision(for: photoID)?.id, createdAt: Date(), reason: "User restored embedded location",
             supersedesID: snapshot.locationRevision(for: photoID)?.id)
         try database.insert(revision, id: revision.id, kind: "locationRevision")
+    }
+}
+
+/// Times the steps of reading the library when TRAILBACK_SNAPSHOT_TRACE is set (ms, on standard error).
+struct SnapshotStepTrace {
+    private static let on = ProcessInfo.processInfo.environment["TRAILBACK_SNAPSHOT_TRACE"] != nil
+    private let label: String
+    private var at = DispatchTime.now().uptimeNanoseconds
+    init(_ label: String) { self.label = label }
+    mutating func step(_ name: String) {
+        guard Self.on else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        FileHandle.standardError.write(Data("snapshot.\(label) \(name) \(Int((Double(now - at) / 1e6).rounded())) ms\n".utf8)); at = now
+        for line in FastRowFallbacks.take() { FileHandle.standardError.write(Data("snapshot.\(label) \(name): \(line)\n".utf8)) }
     }
 }

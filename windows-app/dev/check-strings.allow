@@ -1,0 +1,25 @@
+# Korean literals the checker cannot judge alone; each is a piece of a line the screen translates whole, or only the
+# Korean branch of a language switch (isEnglish ? ... : ...). One regular expression per line.
+^장$
+^12 못했습니다\. 3$
+^(여행을 삭제하지|폴더를 빼지)$
+^12일차, 3, 사진 12장3$
+^12년 3월 12일 3$
+^12년 3월$
+^12년 3월 12일 ~$
+^12월 3일$
+^12년 3월 12일$
+^12숨기기$
+^장소 미확인 → 장소 미확인$
+^12장을 찾았습니다3$
+^장 · 사진 정보에서 확인$
+^일$
+^(화|수|목|금|토)$
+^12 후보 · 3$
+# The file manager's name (탐색기 / 파일 관리자) is a variable in these lines; both spellings are in the table whole.
+^에서 보기$
+^(원본 파일을 12에서 보여 줍니다\.|원본 파일을 찾을 수 없어 12에서.*|원본이 이 위치에 없어 12에서.*|12에서 원본 보기)$
+# platform/tauri.ts: shown only when the language is Korean (the English branch sits beside them)
+^파일을 열지 못했습니다\. 이 파일을 열 프로그램이 없습니다\.$
+^폴더를 열지 못했습니다\. 이 환경에는 파일 관리자가 없습니다\.$
+^링크를 열지 못했습니다\. 기본 브라우저가 설정되어 있지 않습니다\.$

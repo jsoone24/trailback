@@ -176,61 +176,9 @@ struct PhotoInspectorView: View {
 
     // MARK: Helpers
 
-    /// The first line of a time fix's stored reason; a restore reads "이전 시간으로 되돌림". The rest
-    /// (record ids, the suggestion's details) stays in the stored record.
-    private static func clockReason(_ reason: String) -> String {
-        let first = reason.split(separator: "\n").first.map(String.init) ?? ""
-        if first.hasPrefix("시간 보정 기록 복원") || first == "이전 시간으로 되돌림" { return String(localized: "이전 시간으로 되돌림") }
-        // Reasons the app saves word for word, shown in the reader's language; kept in Korean when saved.
-        let saved = [LibrarySession.placeholderTimeReason + " 1초 간격으로 이어진 사진 묶음입니다.",
-                     LibrarySession.placeholderTimeReason + " 다시 확인해 기록된 시각으로 되돌렸습니다."]
-        if saved.contains(first) { return String(localized: String.LocalizationValue(first)) }
-        if let shown = savedSentences(first) { return shown }
-        return AppLanguage.isEnglish ? zoneReading(first) ?? first : first
-    }
-    /// A place fix's reason the app wrote itself, in the reader's language; saved as written.
-    private static func placeReason(_ reason: String) -> String {
-        reason == "지도에서 옮긴 위치" ? String(localized: "지도에서 옮긴 위치") : savedSentences(reason) ?? reason
-    }
-    /// A reason made only of sentences the app saves word for word in Korean (the received-photo
-    /// estimates of `LibrarySession+SharedPhotoRecovery`, `BlockPlacement.reason`), each shown in the
-    /// reader's language; nil for any other text. The saved reason is not changed.
-    private static func savedSentences(_ reason: String) -> String? {
-        let known: Set<String> = [
-            "받은 사진의 촬영 시각을 추정했습니다.", "추정을 거두어 사진 자체의 시각으로 되돌렸습니다.", "결정을 되돌렸습니다.",
-            "받은 사진의 추정 시각을 직접 확인했습니다.", "받은 사진의 추정 시각을 거두었습니다.",
-            "받은 사진의 추정 위치를 직접 확인했습니다.", "받은 사진의 추정 위치 확인을 되돌렸습니다.", "GPS 측정이 아닙니다.",
-            "내 사진과 같은 사진의 촬영 시각입니다.", "같은 장면을 찍은 내 사진들의 시각입니다.", "함께 받은 사진들 사이의 시각입니다.",
-            "이 Mac의 사진 모델이 고른 장소의 시각입니다.", "사진에 남은 GPS 시각입니다.",
-            "사진에 남은 위치에서 찍은 내 사진들의 시각입니다.", "비슷한 내 사진들이 찍힌 머문 동안의 시각입니다.",
-            "묶음에 넣은 사진 · 묶음 위치로 맞춤 · 원본 GPS는 그대로"]
-        let parts = reason.components(separatedBy: ". ")
-        let sentences = parts.indices.map { parts[$0] + ($0 < parts.count - 1 ? "." : "") }
-        guard sentences.allSatisfy(known.contains) else { return nil }
-        return sentences.map(AppLanguage.shown).joined(separator: " ")
-    }
-    /// The reason the app wrote when it read a photo's clock in a zone (`LibrarySession.assumedZoneReason`),
-    /// for an English reader: it is saved and compared in Korean, with the zone's name in the middle.
-    private static func zoneReading(_ reason: String) -> String? {
-        let lead = "사진에 시간대 기록이 없어 "
-        guard reason.hasPrefix(lead) else { return nil }
-        let body = reason.dropFirst(lead.count)
-        let readings: [(String, String, (String) -> String)] = [
-            ("GPS 시각(UTC)에 맞춰 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 GPS 시각(UTC)에 맞춰 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-            ("촬영 위치의 시간대 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 촬영 위치의 시간대 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-            ("앞뒤 경로가 이어지는 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 앞뒤 경로가 이어지는 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-            ("같은 카메라의 앞뒤 사진과 같은 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 같은 카메라의 앞뒤 사진과 같은 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-            ("다른 근거를 찾지 못해 여행 시간대 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 다른 근거를 찾지 못해 여행 시간대 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-            ("다른 근거를 찾지 못해 앞서 읽은 ", "의 시각을 그대로 둡니다.", { String(localized: "사진에 시간대 기록이 없어 다른 근거를 찾지 못해 앞서 읽은 \(String(describing: $0))의 시각을 그대로 둡니다.") }),
-            ("비행 중에 찍혀 이륙 전 같은 기기의 ", " 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 비행 중에 찍혀 이륙 전 같은 기기의 \(String(describing: $0)) 시각으로 읽었습니다.") }),
-            ("기내 화면의 도착지 현지 시각에 맞춰 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 기내 화면의 도착지 현지 시각에 맞춰 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-            ("비행기가 내린 뒤 도착지 ", "의 시각으로 읽었습니다.", { String(localized: "사진에 시간대 기록이 없어 비행기가 내린 뒤 도착지 \(String(describing: $0))의 시각으로 읽었습니다.") }),
-        ]
-        for (start, end, english) in readings where body.hasPrefix(start) && body.hasSuffix(end) && body.count >= start.count + end.count {
-            return english(String(body.dropFirst(start.count).dropLast(end.count)))
-        }
-        return nil
-    }
+    /// The core's words, as on every screen (`PhotoInfoText.clockReason`, `placeReason`).
+    private static func clockReason(_ reason: String) -> String { PhotoInfoText.clockReason(reason) }
+    private static func placeReason(_ reason: String) -> String { PhotoInfoText.placeReason(reason) }
 
     /// The open trip's moment for the photo, when the trip holds it.
     private func moment(_ photo: PhotoRecord) -> (workspace: TripWorkspace, moment: TripPhotoMoment)? {

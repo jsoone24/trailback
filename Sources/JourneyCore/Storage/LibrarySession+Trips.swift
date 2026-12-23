@@ -1,9 +1,22 @@
 import Foundation
 
 extension LibrarySession {
-    func tripSnapshot() throws -> TripSnapshot {
-        try TripSnapshot(revisions: database.entities("tripRevision", as: TripRevision.self), analyses: database.entities("tripAnalysis", as: TripAnalysis.self), reviews: database.entities("tripReview", as: TripReviewRevision.self))
+    /// `history` false reads each trip's newest revision only (what `trips` is made of); older revisions are read when asked for
+    /// (`tripSnapshot()`), by the few readers of a trip's earlier versions.
+    func tripSnapshot(history: Bool = true) throws -> TripSnapshot {
+        var trace = SnapshotStepTrace("trips")
+        let revisions = history ? try database.entities("tripRevision", as: TripRevision.self) : try database.latestTripRevisionRecords()
+        trace.step("revisions \(revisions.count)")
+        let analyses = lightSnapshots ? [] : try database.entities("tripAnalysis", as: TripAnalysis.self)
+        trace.step("analyses \(analyses.count)")
+        let reviews = try database.entities("tripReview", as: TripReviewRevision.self)
+        trace.step("reviews \(reviews.count)")
+        return TripSnapshot(revisions: revisions, analyses: analyses, reviews: reviews)
     }
+    /// Names the library state as this connection sees it: it differs after any write, a rollback or another connection's commit.
+    public func changeToken() throws -> String { String(describing: try database.cacheStamp()) }
+    /// Every revision of every trip, for the readers of a trip's earlier versions when the library was opened without them.
+    public func tripRevisionHistory() throws -> TripSnapshot { try tripSnapshot() }
     /// The trips as `tripSnapshot().trips` has them, without reading older revisions or any analysis.
     func currentTrips() throws -> [TripRevision] { try database.latestTripRevisions() }
     /// The newest revision of one trip, as `tripSnapshot().trips` has it.
@@ -17,7 +30,10 @@ extension LibrarySession {
         Set(try tripTravelFacts(tripID: tripID)?.unusedModes ?? [])
     }
     func tripTravelFacts(tripID: UUID) throws -> TripTravelFacts? {
-        try database.entities("tripTravelFacts", as: TripTravelFacts.self).last { $0.tripID == tripID }
+        if let rows = database.rowsOfTrip(kind: "tripTravelFacts", tripID: tripID, newestOnly: true) {
+            return try database.decodeAll(rows, as: TripTravelFacts.self).last { $0.tripID == tripID }
+        }
+        return try database.entities("tripTravelFacts", as: TripTravelFacts.self).last { $0.tripID == tripID }
     }
 
     /// Saves the modes not used on one day of a trip as a new record that keeps the trip's own and the
@@ -65,7 +81,7 @@ extension LibrarySession {
     @discardableResult public func saveTripUnusedModes(tripID: UUID, modes: Set<TravelMode>) throws -> TripTravelFacts? {
         guard modes.isSubset(of: TripTravelFacts.choices) else { throw LibraryError.temporal(String(localized: "이 여행에서 타지 않은 이동 수단을 다시 선택하세요.")) }
         guard try (currentTrip(id: tripID) != nil) else { throw LibraryError.temporal(String(localized: "보관함에서 여행을 찾을 수 없습니다.")) }
-        let previous = try database.entities("tripTravelFacts", as: TripTravelFacts.self).last { $0.tripID == tripID }
+        let previous = try database.lastEntity("tripTravelFacts", tripID: tripID, as: TripTravelFacts.self)
         guard Set(previous?.unusedModes ?? []) != modes else { return nil }
         var facts = TripTravelFacts(id: UUID(), tripID: tripID, unusedModes: TripTravelFacts.choices.filter(modes.contains),
             createdAt: Date(), supersedesID: previous?.id)
@@ -81,7 +97,7 @@ extension LibrarySession {
         let current = try id.flatMap { try currentTrip(id: $0) }
         guard id == nil || current != nil else { throw LibraryError.temporal(String(localized: "보관함에서 여행을 찾을 수 없습니다.")) }
         let photos = Set(try database.photos().map(\.id))
-        let sources = Set(try temporalSnapshot(includePhotoGPS: true).sources.map(\.id))
+        let sources = Set(try evidenceSourceRecords().map(\.id))
         guard Set(photoIDs).isSubset(of: photos), Set(evidenceSourceIDs).isSubset(of: sources) else { throw LibraryError.temporal(String(localized: "이 보관함에 있는 사진과 위치 자료를 선택하세요.")) }
         let trip = TravelTrip(id: current?.trip.id ?? UUID(), title: title, start: start, end: end, timeZoneID: timeZoneID,
             photoIDs: Set(photoIDs).sorted { $0.uuidString < $1.uuidString }, evidenceSourceIDs: Set(evidenceSourceIDs).sorted { $0.uuidString < $1.uuidString })
@@ -106,7 +122,10 @@ extension LibrarySession {
                            width: Int = RoutingTuning.workers, perPart: Int = 64) throws -> TripWorkspace {
         // Only the newest revision and the analysis in use are read, never the older ones.
         guard let revision = try currentTrip(id: tripID) else { throw LibraryError.temporal(String(localized: "보관함에서 여행을 찾을 수 없습니다.")) }
-        let temporal = try temporalSnapshot(includePhotoGPS: true)
+        // A trip's workspace reads the points of its own sources only; an older analysis may rest on others, so it reads them all.
+        var trace = SnapshotStepTrace("workspace")
+        let temporal = analysisID == nil ? try temporalSnapshot(tripSources: Set(revision.trip.evidenceSourceIDs)) : try temporalSnapshot(includePhotoGPS: true)
+        trace.step("temporal")
         if let analysisID {
             guard let analysis = try database.tripAnalysis(id: analysisID),
                   let saved = try database.tripRevision(id: analysis.tripRevisionID), saved.trip.id == tripID else { throw LibraryError.temporal(String(localized: "이 여행에 저장된 분석을 찾을 수 없습니다.")) }
@@ -120,6 +139,7 @@ extension LibrarySession {
         }
         let trip = revision.trip
         let allPhotos = try keptPhotos()
+        trace.step("kept photos \(allPhotos.count)")
         let memberPhotos = Set(trip.photoIDs)
         // Which photo source is the trip's own needs the bundle its photos make now, worked out from values
         // already read. With `overlapping` it is worked out on a helper thread while the session reads the
@@ -127,6 +147,7 @@ extension LibrarySession {
         // sources are settled before anything uses them. A task already cancelled works it out here, as
         // before, so it stops where it did; a cancel arriving meanwhile is met after it, as it could be before.
         let plan = try tripSourcePlan(trip: trip, temporal: temporal)
+        trace.step("source plan")
         let expected = ParallelWork.started(width: overlapping && plan.decided == nil && !Task.isCancelled ? 2 : 1) {
             plan.expected(trip: trip, photos: allPhotos, temporal: temporal)
         }
@@ -149,9 +170,12 @@ extension LibrarySession {
         let unusedModes: Result<Set<TravelMode>, Error>, travelFacts: Result<TripTravelFacts?, Error>
         do {
             placeStops = try tripPlaceStops(tripID: tripID).filter { $0.time >= trip.start && $0.time <= trip.end }
+            trace.step("place stops")
             (moments, analysisMoments) = try Self.tripPhotoMoments(allPhotos.filter { memberPhotos.contains($0.id) }, trip: trip,
                 temporal: temporal, width: width, perPart: perPart)
-            analysis = try database.latestTripAnalysis(revisionIDs: try database.tripRevisionIDs(tripID: tripID))
+            trace.step("photo moments")
+            analysis = try keptLatestTripAnalysis(revisionIDs: try database.tripRevisionIDs(tripID: tripID))
+            trace.step("saved analysis")
             unusedModes = Result { try tripUnusedModes(tripID: tripID) }
             travelFacts = Result { try tripTravelFacts(tripID: tripID) }
         } catch {
@@ -159,17 +183,30 @@ extension LibrarySession {
             _ = try settledSources()
             throw error
         }
+        trace.step("place stops, moments, analysis")
         let memberSources = try settledSources()
+        trace.step("settled sources")
         let recorded = temporal.points.filter { memberSources.contains($0.sourceID) && $0.timestamp >= trip.start && $0.timestamp <= trip.end }
         let observations = recorded + TripPlaceStop.routeObservations(placeStops, among: recorded)
         let intervals = temporal.intervals.filter { memberSources.contains($0.sourceID) && $0.end >= trip.start && $0.start <= trip.end }
         let pairs = try ReviewedShutterPair.identify(trip: trip, photos: allPhotos, moments: analysisMoments,
             clocks: temporal.clockRevisions, points: recorded)
         let coincident = try CoincidentPhotoWaypoint.identify(photos: allPhotos, moments: analysisMoments, points: recorded)
-        let signature = try TripAnalyzer.signature(revision: revision, points: observations, photos: analysisMoments, intervals: intervals, shutterPairs: pairs,
-            coincident: analysis?.coincidentPhotoWaypoints == nil ? nil : coincident)
-        var workspace = makeTripWorkspace(revision: revision, analysis: analysis, stale: analysis.map { $0.inputSignature != signature } ?? false, observations: observations, moments: moments, intervals: intervals, historical: false,
+        trace.step("pairs, coincident")
+        // The signature and the workspace read only what they were given and neither needs the other's result, so they are worked
+        // out side by side; a failing signature is thrown after the workspace is made, as it was thrown before it was made
+        // (making the workspace throws nothing).
+        let coincidentForSignature = analysis?.coincidentPhotoWaypoints == nil ? nil : coincident
+        let signatureWork = ParallelWork.started(width: overlapping && !Task.isCancelled ? 2 : 1) {
+            Result { try TripAnalyzer.signature(revision: revision, points: observations, photos: analysisMoments, intervals: intervals, shutterPairs: pairs,
+                coincident: coincidentForSignature) }
+        }
+        var workspace = makeTripWorkspace(revision: revision, analysis: analysis, stale: false, observations: observations, moments: moments, intervals: intervals, historical: false,
             width: width, perPart: perPart)
+        trace.step("make workspace")
+        let signature = try signatureWork.join().get()
+        workspace.isAnalysisStale = analysis.map { $0.inputSignature != signature } ?? false
+        trace.step("signature")
         workspace.coincidentPhotoWaypoints = coincident
         workspace.placeStops = placeStops
         workspace.unusedModes = try unusedModes.get()

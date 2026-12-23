@@ -2,13 +2,17 @@
 
 Choose a folder of travel photos and Trailback maps each day of your trip from the timestamps and locations. Click a stretch of the route to find it in your itinerary. You can correct the route and write journal entries between photos. Your original files stay where they are, unchanged.
 
-[Download for Mac](#download) · [Create your first trip](#how-to-use-it) · [Privacy](#privacy) · [한국어](README.ko.md)
+[Download](#download) · [Create your first trip](#how-to-use-it) · [Privacy](#privacy) · [한국어](README.ko.md)
 
 ![A whole trip on one map: drives, flights as arcs, and the places with the most photos named](screenshots/trip-map.jpg)
 
 ![One day: the drive between photo stops on the map, and that day's photos and moves in order beside it](screenshots/day-map.jpg)
 
 ## Download
+
+Trailback runs on Mac, Windows and Linux. The instructions below use the Mac app; on Windows and Linux, use Ctrl in place of ⌘.
+
+### Mac
 
 The **v1.0 DMG requires a Mac with Apple silicon and macOS 14 or later**. It won’t run on Intel Macs. Download **`Trailback-1.0.dmg`** from the [1.0 release](https://github.com/jsoone24/trailback/releases/tag/v1.0). You can skip the road and place packs. By default, Trailback fetches the parts it needs as you use it.
 
@@ -17,6 +21,14 @@ The **v1.0 DMG requires a Mac with Apple silicon and macOS 14 or later**. It won
 3. If you see the warning, click **Done**. Only proceed if you trust the source of the download. In **System Settings → Privacy & Security**, click **Open Anyway** next to Trailback and confirm.
 
 Trailback follows your Mac’s language setting and supports English and Korean. To change the language for this app alone, go to **System Settings → General → Language & Region → Applications**.
+
+### Windows and Linux
+
+Version 0.1.0 is the first release for Windows 10 and 11 and for Linux (deb, rpm and AppImage). Download it from the [0.1.0 release](https://github.com/jsoone24/trailback/releases/tag/v0.1.0-windows-linux).
+
+The Windows installer has no code signature, so SmartScreen may show a warning. If you trust the source of the download, click **More info → Run anyway**.
+
+Finding routes for a large trip can take more than 10 minutes on Windows. See [installation, differences from the Mac app and known limitations](docs/WINDOWS_LINUX.md).
 
 ## How to use it
 
@@ -52,6 +64,7 @@ Trailback processes photos, capture times and journal entries on your Mac. Map r
 | Service | When Trailback connects | What the service can learn |
 |---|---|---|
 | Apple Maps | Loading the map background or maps for a PDF | The area on screen or in the book. Trips approved for Apple search in an earlier version also send the search text and visible area. |
+| OpenFreeMap | On Windows and Linux, in place of Apple Maps: loading the map background or maps for a PDF | Your IP address and the area on screen or in the book. |
 | GitHub Releases | Fetching missing road and place data, automatically by default | Your IP address, file names and byte ranges. These can reveal the approximate area and display languages. |
 | OpenStreetMap public server (Overpass) | Only with your consent when the road pack lacks coverage | A latitude/longitude rectangle around the leg, expanded by a few hundred meters to 1.5 km |
 
@@ -99,9 +112,10 @@ What was left out of 1.0 and what comes next. Where code or stored data remains,
 - A screen that compares conflicting camera clocks (for now, only changing each photo's time)
 - Arranging panels by dragging, collecting links and bookmarks
 - Trip planning
-- A Windows version (after Mac 1.0)
 
 ## Build and run
+
+For Windows and Linux, see [docs/WINDOWS_LINUX.md](docs/WINDOWS_LINUX.md#build). The rest of this section is for the Mac app.
 
 The deployment target is macOS 14. Building it needs Xcode 26 or later (the macOS 26 SDK, Swift 6). Checked with Xcode 27.3 and Swift 6.4.4.
 
@@ -122,4 +136,4 @@ A build made this way is signed ad hoc for your own Mac.
 
 ## License
 
-The code is under the MIT License ([LICENSE](LICENSE)). Anyone may use, modify and redistribute it. Sources and terms for the bundled fonts, time zone boundaries and airport data, and for OpenStreetMap data (© OpenStreetMap contributors, ODbL), are in [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
+The code is under the MIT License ([LICENSE](LICENSE)). Anyone may use, modify and redistribute it. Sources and terms for the bundled fonts, time zone boundaries and airport data, and for OpenStreetMap data (© OpenStreetMap contributors, ODbL), are in [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md). Components in the Windows and Linux packages are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

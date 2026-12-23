@@ -1,7 +1,13 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -22,6 +28,7 @@ struct NativePhotoFeaturePrintTests {
         CGImageDestinationAddImage(destination,image,[kCGImageDestinationLossyCompressionQuality:quality] as CFDictionary)
         try #require(CGImageDestinationFinalize(destination)); return data as Data
     }
+#if canImport(Vision)
     @Test func realRevisionTwoRanksChangedEncodingAndNearbySceneBeforeUnrelatedPattern() throws {
         let bytes = try picture(variant:0), nearBytes = try picture(variant:1,quality:0.6)
         #expect(bytes != nearBytes)
@@ -35,6 +42,7 @@ struct NativePhotoFeaturePrintTests {
         #expect(try original.distance(to:restored) == 0)
         #expect(try restored.distance(to:near) == nearDistance)
     }
+#endif
     @Test func malformedOversizedAndCancelledInputsNeverReachAUsableFeature() async throws {
         for data in [Data(),Data("not a JPEG".utf8),Data(repeating:0,count:2_097_153)] {
             #expect(throws:(any Error).self) { try NativePhotoFeaturePrint(cachedJPEG:data) }

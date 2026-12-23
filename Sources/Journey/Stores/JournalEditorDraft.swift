@@ -65,15 +65,8 @@ final class JournalEditorDraft: Identifiable {
     func enableNotebook(timeline: [JournalCell]? = nil) throws {
         guard notebook==nil else {return}
         guard pendingAIReviewIDs.isEmpty else {throw JournalError.invalid(String(localized: "추가한 AI 초안을 먼저 저장한 뒤 기록 편집을 시작하세요."))}
-        var cells:[JournalCell]=[]
-        if !narrative.isEmpty {cells.append(.init(kind:.note,text:narrative))}
-        let grouped = timeline.map { groups in groups.filter { !$0.photoIDs.isEmpty } } ?? []
-        if !grouped.isEmpty, Set(grouped.flatMap(\.photoIDs)) == Set(photoIDs) { cells += grouped }
-        else if !photoIDs.isEmpty {cells.append(.init(kind:.photoGroup,title:"사진",photoIDs:photoIDs,coverPhotoID:photoIDs.first,origin:.sourceDraft))}
-        if !knowledgeIDs.isEmpty || !visitIDs.isEmpty || !routeIDs.isEmpty {
-            cells.append(.init(kind:.event,title:"연결한 여행 자료",knowledgeIDs:knowledgeIDs,visitIDs:visitIDs,routeIDs:routeIDs,origin:.sourceDraft))
-        }
-        notebook=try JournalNotebook(cells:cells)
+        // The core's rules, as on every screen (JournalNotebook.started).
+        notebook=try JournalNotebook.started(narrative:narrative,photoIDs:photoIDs,knowledgeIDs:knowledgeIDs,visitIDs:visitIDs,routeIDs:routeIDs,timeline:timeline)
         notebookEditGeneration &+= 1
     }
     /// Puts the photo blocks back as the app first grouped them, in capture order: the itinerary's photo
@@ -113,8 +106,7 @@ final class JournalEditorDraft: Identifiable {
     /// the record opens and before it is saved: a capture time corrected since can leave a block's photos
     /// apart, and the block comes apart there (its writing stays with its first part). Not an undo step.
     func normalizeRuns(times: [UUID: Date]) {
-        guard !hasInvalidNotebookEdits, let current = notebook, current.cells.contains(where: JournalPhotoRuns.isRun),
-              let next = try? current.normalizedRuns(times: times), next != current, (try? next.validate(in: baseline.sources)) != nil else { return }
+        guard !hasInvalidNotebookEdits, let next = notebook?.runsInOrder(times: times, sources: baseline.sources) else { return }
         setNotebook(next, undoManager: nil, name: "")
     }
     func editNotebook(undoManager: UndoManager?, name: String, _ edit: (inout JournalNotebook) throws -> Void) throws {

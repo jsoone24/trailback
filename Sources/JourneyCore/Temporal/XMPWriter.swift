@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 public enum XMPWriter {
     public static func sidecar(photo: PhotoRecord, time: CameraClock.Resolution, clockRevision: ClockRevision?, location: PhotoLocationRevision?) throws -> Data {
@@ -100,7 +103,7 @@ public enum XMPWriter {
         </rdf:RDF></x:xmpmeta>
         """
         let data = Data(xml.utf8)
-        guard XMLParser(data: data).parse() else { throw LibraryError.temporal(String(localized: "XMP 파일의 문서 구조를 확인하지 못해 내보내지 않았습니다.")) }
+        guard XMLInput.parser(data).parse() else { throw LibraryError.temporal(String(localized: "XMP 파일의 문서 구조를 확인하지 못해 내보내지 않았습니다.")) }
         return data
     }
     private static func coordinate(_ value: Double, latitude: Bool) -> String {

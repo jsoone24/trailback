@@ -1,5 +1,8 @@
+#if canImport(PDFKit) && canImport(CoreText)
 import Foundation
+#if canImport(PDFKit)
 import PDFKit
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -92,3 +95,5 @@ import Testing
         #expect(PDFDocument(data: pdf.data)?.string?.contains("마지막사진설명확인") == false)
     }
 }
+
+#endif

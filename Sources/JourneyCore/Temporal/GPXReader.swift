@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 final class GPXReader: NSObject, XMLParserDelegate {
     private let sourceID: UUID
@@ -24,7 +27,7 @@ final class GPXReader: NSObject, XMLParserDelegate {
               sourceText.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil else {
             throw LibraryError.temporal(String(localized: "GPX 파일은 UTF-8 또는 UTF-16 XML이어야 하며 외부 정의를 포함할 수 없습니다."))
         }
-        let parser = XMLParser(data: data)
+        let parser = XMLInput.parser(data)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
         parser.delegate = self

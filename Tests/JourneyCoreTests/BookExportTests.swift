@@ -1,6 +1,11 @@
+#if canImport(PDFKit) && canImport(CoreText)
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
+#if canImport(PDFKit)
 import PDFKit
+#endif
 import Testing
 @testable import JourneyCore
 
@@ -758,3 +763,5 @@ struct BookExportTests {
         return found
     }
 }
+
+#endif

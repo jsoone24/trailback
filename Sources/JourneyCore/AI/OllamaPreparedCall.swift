@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Owns one suspended, bounded loopback request. Only LibrarySession's dispatch boundary starts production calls.
 /// Mutable delegate state is protected by lock; callbacks resume a waiter exactly once.
@@ -30,8 +33,8 @@ final class OllamaPreparedCall: NSObject, URLSessionDataDelegate, @unchecked Sen
         // local model response before the first byte. Cancellation and pressure checks remain active.
         let waitsForModel = request.feature == .vision ||
             (request.feature == .journal && request.templateVersion.hasPrefix("journal-chapters-"))
-        configuration.timeoutIntervalForRequest = waitsForModel ? 300 : 30
-        configuration.timeoutIntervalForResource = waitsForModel ? 360 : 120
+        configuration.timeoutIntervalForRequest = max(waitsForModel ? 300 : 30, Self.longestWaitForTests)
+        configuration.timeoutIntervalForResource = max(waitsForModel ? 360 : 120, Self.longestWaitForTests + 60)
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         self.session = session
         var urlRequest = URLRequest(url: request.endpoint)
@@ -41,6 +44,9 @@ final class OllamaPreparedCall: NSObject, URLSessionDataDelegate, @unchecked Sen
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         self.task = session.dataTask(with: urlRequest)
     }
+    /// Tests only lengthen the waits (never shorten them), so a starved test machine cannot time a held
+    /// request out before the test gets to cancel it. Zero in the app.
+    nonisolated(unsafe) static var longestWaitForTests: TimeInterval = 0
     /// Synchronous by design: call immediately after the persisted claim, with no intervening actor suspension.
     func start() throws {
         let pending: URLSessionDataTask = try lock.withLock {

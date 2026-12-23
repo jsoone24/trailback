@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 extension LibrarySession {
     /// The retained road datasets. An automatic area whose bytes are no longer kept anywhere (the road
@@ -42,6 +42,25 @@ extension LibrarySession {
         do { try database.execute(Database.roadProposalTripIndex); try database.execute("COMMIT") }
         catch { try? database.execute("ROLLBACK"); throw error }
     }
+    /// Gives a library with many road areas the index their records are read together by (`Database.networkDatasetIndex`). Made
+    /// once. The records are read first, a few at a time beside the session's own work, so that the index is then made from
+    /// memory: a slow drive holds up neither the screen nor a save meanwhile. Adds an index and changes no record.
+    public func addNetworkDatasetIndexIfMissing(fewest: Int = 256) async throws {
+        guard !database.hasNetworkDatasetIndex, !database.isInTransaction else { return }
+        let rowIDs = try database.networkDatasetRowIDs()
+        guard rowIDs.count >= fewest else { return }
+        let url = database.fileURL
+        for start in stride(from: 0, to: rowIDs.count, by: 64) {
+            try Task.checkCancellation()
+            // Rows that cannot be read now (another connection is writing) are read when the index is made.
+            await Task.detached(priority: .utility) { try? Database.readAheadRecords(at: url, rowIDs: rowIDs[start..<min(start + 64, rowIDs.count)]) }.value
+        }
+        try Task.checkCancellation()
+        guard !database.isInTransaction else { return }
+        try database.execute("BEGIN IMMEDIATE")
+        do { try database.execute(Database.networkDatasetIndex); try database.execute("COMMIT") }
+        catch { try? database.execute("ROLLBACK"); throw error }
+    }
     /// Lets go of what is kept to reopen a trip quickly: its decoded road proposals (with their road
     /// geometry) and its preview workspace. The app calls it when the trip screen closes and on a
     /// memory warning; the next open reads them again.
@@ -81,9 +100,16 @@ extension LibrarySession {
     }
 
     private func readRoutingSnapshot(tripID: UUID, analysisID: UUID?) throws -> RoutingSnapshot {
+        var trace = SnapshotStepTrace("routing")
         let reviews = try database.entities("roadReview", as: RoadRouteReview.self)
-        return try RoutingSnapshot(datasets: database.entities("networkDataset", as: NetworkDataset.self),
-            proposals: readRoutingSnapshot(tripID: tripID, analysisID: analysisID, reviews: reviews, after: nil, upTo: nil), reviews: reviews)
+        trace.step("reviews \(reviews.count)")
+        let datasets = try database.entities("networkDataset", as: NetworkDataset.self)
+        trace.step("datasets \(datasets.count)")
+        let rows = try roadProposalRows(tripID: tripID, analysisID: analysisID, reviews: reviews, after: nil, upTo: nil)
+        trace.step("proposal rows \(rows.count), \(rows.reduce(0) { $0 + $1.count } / 1024) KB")
+        let proposals = try database.decodeAll(rows, as: RoadRouteProposal.self)
+        trace.step("proposals decoded")
+        return RoutingSnapshot(datasets: datasets, proposals: proposals, reviews: reviews)
     }
 
     /// The proposals of the trip snapshot's query, those saved after row `after` (up to row `upTo`) when given.
@@ -476,21 +502,48 @@ extension LibrarySession {
         guard always || (RoutingTuning.keepsReads && !RoutingTuning.verifies && RoutingTuning.workers > 1) else { return }
         let unchecked = sources.filter { !bytesAlreadyVerified(RetainedRoadNetworkKey($0)) }
         guard unchecked.count > 1 else { return }
+        // One batch is hashed on the other cores while the next is read: reading and hashing used to take turns.
+        // At most two batches are held at once, each within half the room the one batch had.
+        final class Hashed: @unchecked Sendable { var matches: [Bool]? }
+        var trace = SnapshotStepTrace("verify bytes")
+        var readNs: UInt64 = 0, waitNs: UInt64 = 0
+        func clock() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
         var batch: [(source: NetworkDataset, data: Data)] = [], bytes = 0
-        func check() throws {
-            let matches = try ParallelWork.orderedMap(batch) { item in
-                SHA256.hash(data: item.data).map({ String(format: "%02x", $0) }).joined() == item.source.contentDigest
+        var hashing: (done: DispatchGroup, sources: [NetworkDataset], result: Hashed)?
+        func settle() {
+            guard let current = hashing else { return }
+            hashing = nil
+            let waitStart = clock()
+            current.done.wait()
+            waitNs += clock() - waitStart
+            guard let matches = current.result.matches else { return }
+            for (source, matches) in zip(current.sources, matches) where matches { noteBytesVerified(RetainedRoadNetworkKey(source)) }
+        }
+        func hashBatch() {
+            let items = batch; batch = []; bytes = 0
+            settle()
+            let done = DispatchGroup(), result = Hashed()
+            DispatchQueue.global(qos: .userInitiated).async(group: done) {
+                result.matches = try? ParallelWork.orderedMap(items, observesTask: false) { item in
+                    SHA256.hash(data: item.data).map({ String(format: "%02x", $0) }).joined() == item.source.contentDigest
+                }
             }
-            for (item, matches) in zip(batch, matches) where matches { noteBytesVerified(RetainedRoadNetworkKey(item.source)) }
-            batch = []; bytes = 0
+            hashing = (done, items.map(\.source), result)
         }
-        for source in unchecked {
-            try Task.checkCancellation()
-            guard let data = (try? database.networkBytes(sourceID: source.id)) ?? nil else { continue }
-            batch.append((source, data)); bytes += data.count
-            if bytes >= 256 << 20 { try check() }
-        }
-        if !batch.isEmpty { try check() }
+        do {
+            for source in unchecked {
+                try Task.checkCancellation()
+                let readStart = clock()
+                let read = (try? database.networkBytes(sourceID: source.id)) ?? nil
+                readNs += clock() - readStart
+                guard let data = read else { continue }
+                batch.append((source, data)); bytes += data.count
+                if bytes >= 128 << 20 { hashBatch() }
+            }
+            if !batch.isEmpty { hashBatch() }
+        } catch { settle(); throw error }
+        settle()
+        trace.step("\(unchecked.count) areas: reading \(readNs / 1_000_000) ms, waiting for the digests \(waitNs / 1_000_000) ms")
     }
 
     public func network(datasetID: UUID) throws -> RoadNetwork {
@@ -502,7 +555,29 @@ extension LibrarySession {
     }
 
     func network(source: NetworkDataset) throws -> RoadNetwork {
-        try network(source: source, verifiedBytes: rawNetwork(source: source))
+        // The graph kept from bytes already checked against this digest needs no second read and hash of the whole dataset
+        // (a hundreds-of-megabytes read for every move that asked), while the library has not changed since the check.
+        let key = RetainedRoadNetworkKey(source)
+        if let cache = networkCache, cache.key == key, bytesAlreadyVerified(key) { return cache.graph }
+        // An area parsed ahead from bytes its own thread read and checked against this digest, with the library as
+        // it is now, is taken as it is: reading and hashing the same bytes again here would only repeat that check.
+        let began = DispatchTime.now().uptimeNanoseconds
+        if RoutingTuning.keepsReads, !RoutingTuning.verifies, roadGraphs.holds(key), let graph = roadGraphs.graph(key), bytesCheckedAhead(source) {
+            noteBytesVerified(key)
+            let taken = takeParsedNetwork(key, source: source, graph: graph)
+            NetworkTakeTiming.add(ahead: true, DispatchTime.now().uptimeNanoseconds - began)
+            return taken
+        }
+        let waited = DispatchTime.now().uptimeNanoseconds - began
+        defer { NetworkTakeTiming.add(ahead: false, DispatchTime.now().uptimeNanoseconds - began, waited: waited) }
+        return try network(source: source, verifiedBytes: rawNetwork(source: source))
+    }
+
+    private func takeParsedNetwork(_ key: RetainedRoadNetworkKey, source: NetworkDataset, graph: RoadNetwork) -> RoadNetwork {
+        joinedRoadAreas.adopt(source, graph)
+        if let previous = networkCache?.key { roadGraphs.release(previous) }
+        networkCache = (key, graph)
+        return graph
     }
 
     func network(source: NetworkDataset, verifiedBytes data: Data) throws -> RoadNetwork {
@@ -1098,5 +1173,25 @@ extension LibrarySession {
         let output = try SafePath.resolve("Network-\(datasetID.uuidString).\(ext)", under: folder)
         try ExclusiveFileExport.write(data, to: output)
         return output
+    }
+}
+
+
+/// How the areas the session takes were found (TRAILBACK_SNAPSHOT_TRACE): taken from the ones parsed ahead, or read again here.
+enum NetworkTakeTiming {
+    private static let on = ProcessInfo.processInfo.environment["TRAILBACK_SNAPSHOT_TRACE"] != nil
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var taken = 0, takenNs: UInt64 = 0, again = 0, againNs: UInt64 = 0, waitedNs: UInt64 = 0
+    static func add(ahead: Bool, _ ns: UInt64, waited: UInt64 = 0) {
+        guard on else { return }
+        lock.lock(); defer { lock.unlock() }
+        if ahead { taken += 1; takenNs += ns } else { again += 1; againNs += ns; waitedNs += waited }
+    }
+    static func line() -> String {
+        guard on else { return "" }
+        lock.lock(); defer { lock.unlock() }
+        let text = "areas taken: \(taken) from ahead (\(takenNs / 1_000_000) ms), \(again) read again (\(againNs / 1_000_000) ms, of which \(waitedNs / 1_000_000) ms waiting for a parse)"
+        taken = 0; takenNs = 0; again = 0; againNs = 0; waitedNs = 0
+        return text
     }
 }

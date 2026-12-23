@@ -55,11 +55,34 @@ extension LibrarySession {
     }
 
     public func photoScenes(ids: Set<UUID>? = nil) throws -> [UUID: String] {
+        // Every reading of the library, decoded once while the library stays as it is (a reading counts as a change):
+        // the road plan asks for them three times and a large library holds tens of thousands.
+        // Readings not kept yet: a call for some photos reads only their records, not every photo's.
+        if let ids, !hasKeptScenes, let some = try? remembered(\.someScenes, key: ids, same: ==, { try readPhotoScenes(ids: ids) }) { return some }
+        let all = try remembered(\.scenes, key: true, same: ==) { try readPhotoScenes() }
+        guard let ids else { return all }
+        return all.filter { ids.contains($0.key) }
+    }
+
+    /// Whether every reading of the library is kept for the library as it stands.
+    private var hasKeptScenes: Bool {
+        guard let entry = routingMemo.scenes, let now = try? database.cacheStamp(ignoringReadings: false) else { return false }
+        return entry.stamp == now
+    }
+
+    private func readPhotoScenes(ids: Set<UUID>? = nil) throws -> [UUID: String] {
         var result: [UUID: String] = [:]
+        // SQLite pulls the two fields out of each record, which is several times quicker than decoding every record of a
+        // large library; any record it cannot give both of is read the long way, as before.
+        if let pairs = try? database.photoSceneSettings(ids: ids), !pairs.contains(where: { $0.photoID == nil || $0.setting == nil }) {
+            for pair in pairs { if let id = pair.photoID, let setting = pair.setting, !setting.isEmpty, ids?.contains(id) ?? true { result[id] = setting } }
+            return result
+        }
+        // The long way reads every record; a call for some photos leaves that to the call for all.
+        if ids != nil { throw LibraryError.unavailable("photoScene") }
         // An empty reading (the model gave no answer) is not a scene: the photo stays unread so a
         // later run with the local model asks again.
-        for scene in try database.entities("photoScene", as: PhotoScene.self)
-            where !scene.setting.isEmpty && ids?.contains(scene.photoID) ?? true {
+        for scene in try database.entities("photoScene", as: PhotoScene.self) where !scene.setting.isEmpty {
             result[scene.photoID] = scene.setting
         }
         return result
@@ -84,7 +107,7 @@ extension LibrarySession {
     /// of every move faster than a walk, and in between. Most useful first; already read ones left out.
     public func photosToReadForMoves(tripID: UUID) throws -> [UUID] {
         let workspace = try tripWorkspace(tripID: tripID)
-        let known = try photoScenes()
+        let known = try photoScenes(ids: Set(workspace.photos.map(\.id)))
         // A request whose answer was lost or unreadable is not sent again on its own.
         let asked = try unconfirmedScenePhotoIDs()
         return moveDecidingPhotos(workspace: workspace).filter { known[$0] == nil && !asked.contains($0) }

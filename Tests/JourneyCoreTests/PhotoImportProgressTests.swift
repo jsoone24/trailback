@@ -105,7 +105,7 @@ struct PhotoImportProgressTests {
 
     /// Top-level folders walked side by side give the one walk's files and errors in its order, with
     /// one worker or four, and the scan imports and counts the same as with one worker.
-    @Test func folderWalkSplitByTopLevelFoldersMatchesOneWalk() async throws {
+    @Test(.enabled(if: getuid() != 0, "root reads through mode-0 folders")) func folderWalkSplitByTopLevelFoldersMatchesOneWalk() async throws {
         let fixture = try ArchiveFixture()
         defer { fixture.clean() }
         let manager = FileManager.default
@@ -344,7 +344,7 @@ struct PhotoImportProgressTests {
     /// of a preview by the progress callback inside the stretch that follows (after slow work, and in
     /// stretches with none), finds and keeps at width 8
     /// what it does at width 1.
-    @Test func lookingUpAStretchSideBySideKeepsWhatEachFileGivesAtItsTurn() async throws {
+    @Test(.enabled(if: getuid() != 0, "root reads through the mode-0 folder")) func lookingUpAStretchSideBySideKeepsWhatEachFileGivesAtItsTurn() async throws {
         var outcomes: [ScanOutcome] = []
         for width in [1, 8] {
             let fixture = try ArchiveFixture()

@@ -3,7 +3,7 @@ import Foundation
 extension LibrarySession {
     /// The chapters of one trip, sorted by first day.
     public func tripChapters(tripID: UUID) throws -> [TripChapter] {
-        try database.entities("tripChapter", as: TripChapter.self).filter { $0.tripID == tripID }.sorted { $0.firstDay < $1.firstDay }
+        try database.entities("tripChapter", tripID: tripID, as: TripChapter.self).sorted { $0.firstDay < $1.firstDay }
     }
 
     /// Replaces the trip's chapters with `chapters` in one transaction, so any edit (and its undo)

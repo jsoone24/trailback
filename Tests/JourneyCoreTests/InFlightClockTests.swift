@@ -176,14 +176,17 @@ struct InFlightClockTests {
             .init(text: "Altitude", x: 0.6, y: 0.70, width: 0.1, height: 0.03), .init(text: "40000 feet", x: 0.8, y: 0.70, width: 0.1, height: 0.03),
         ]
         let screen = FlightScreenText.read(lines)
-        #expect(screen?.localTimes == [5 * 3600 + 23 * 60])
+        // The expected list is made first: Swift 6.4.4 stops in release on `#expect(optional?.array == [a * b + c])`.
+        let fiveTwentyThree: [Double] = [5 * 3600 + 23 * 60]
+        #expect(screen?.localTimes == fiveTwentyThree)
         #expect(screen?.remaining == Double(2 * 3600 + 6 * 60))
         #expect(screen?.arrivalLocalTime == Double(7 * 3600 + 29 * 60))
         #expect(screen?.inFlight == true)
         #expect(screen?.secondsToLanding == Double(2 * 3600 + 6 * 60))
 
         let korean = FlightScreenText.read([.init(text: "도착지 현지 시각 오후 3:05"), .init(text: "남은 시간 1시간 40분")])
-        #expect(korean?.localTimes == [15 * 3600 + 5 * 60])
+        let threeOFive: [Double] = [15 * 3600 + 5 * 60]
+        #expect(korean?.localTimes == threeOFive)
         #expect(korean?.remaining == Double(6000))
         // The origin's clock, and a time with no word of a flight, are no screen of the destination.
         #expect(FlightScreenText.read([.init(text: "Local time at origin 02:23"), .init(text: "Altitude 11000 m")])?.localTimes == [])
@@ -230,20 +233,34 @@ struct InFlightClockTests {
     /// Labels a letter or two from another are read as written: a destination's local time or an
     /// arrival is no time left, and the origin's time is no destination's.
     @Test func labelsAreReadAsWritten() {
+        // Each value is made on its own line before it is compared: the release compiler (Swift 6.4.4) stopped while emitting
+        // this test with the optional chains, literals and sums inside the #expect expressions.
         let altitude = FlightScreenText.Line(text: "Altitude 11000 m")
+        let fiveTwentyThree: Double = 5 * 3600 + 23 * 60
         for label in ["Time at destination 5:23 am", "Local time at destination 5:23 am"] {
             let screen = FlightScreenText.read([.init(text: label), altitude])
-            #expect(screen?.remaining == nil)
-            #expect(screen?.localTimes == [5 * 3600 + 23 * 60])
+            let remaining: Double? = screen?.remaining
+            let localTimes: [Double] = screen?.localTimes ?? []
+            #expect(remaining == nil)
+            #expect(localTimes == [fiveTwentyThree])
         }
+        let sevenTwentyNine: Double = 7 * 3600 + 29 * 60
         let arrival = FlightScreenText.read([.init(text: "Arrival time at destination 07:29"), altitude])
-        #expect(arrival?.remaining == nil)
-        #expect(arrival?.arrivalLocalTime == Double(7 * 3600 + 29 * 60))
+        let arrivalRemaining: Double? = arrival?.remaining
+        let arrivalTime: Double? = arrival?.arrivalLocalTime
+        #expect(arrivalRemaining == nil)
+        #expect(arrivalTime == sevenTwentyNine)
         let origin = FlightScreenText.read([.init(text: "Time at origin 14:29"), altitude])
-        #expect(origin?.remaining == nil && (origin?.localTimes ?? []).isEmpty)
+        let originRemaining: Double? = origin?.remaining
+        let originTimes: [Double] = origin?.localTimes ?? []
+        #expect(originRemaining == nil)
+        #expect(originTimes.isEmpty)
         // A misread label still counts, but not one that differs in the word that tells it from another.
-        #expect(FlightScreenText.read([.init(text: "Time to destinatlon 2:06"), altitude])?.remaining == Double(2 * 3600 + 6 * 60))
-        #expect(FlightScreenText.read([.init(text: "Time at destinatlon 2:06"), altitude])?.remaining == nil)
+        let twoSix: Double = 2 * 3600 + 6 * 60
+        let misreadTo: Double? = FlightScreenText.read([.init(text: "Time to destinatlon 2:06"), altitude])?.remaining
+        let misreadAt: Double? = FlightScreenText.read([.init(text: "Time at destinatlon 2:06"), altitude])?.remaining
+        #expect(misreadTo == twoSix)
+        #expect(misreadAt == nil)
     }
 
     /// A word of a flight inside another word, or one alone, is no in-flight screen.

@@ -1,6 +1,12 @@
 #if os(macOS)
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 
 /// Store only in this Mac's app preferences, never inside a portable Journey library.
 public struct PhotoSourceWatchApproval: Codable, Equatable, Sendable {
@@ -27,7 +33,7 @@ public struct PhotoSourceWatchApproval: Codable, Equatable, Sendable {
         guard libraryURL.isFileURL, root.isFileURL else { throw LibraryError.unsafePath(String(localized: "이 Mac에서 선택한 보관함과 사진 폴더가 필요합니다.")) }
         let canonical = root.standardizedFileURL.resolvingSymlinksInPath()
         let archive = libraryURL.standardizedFileURL.resolvingSymlinksInPath()
-        guard canonical != archive, !canonical.path.hasPrefix(archive.path + "/") else {
+        guard !SafePath.isSameOrInside(canonical, of: archive) else {
             throw LibraryError.unsafePath(String(localized: "보관함 내부는 자동 추가할 사진 폴더로 선택할 수 없습니다."))
         }
         let scope = ScopedAccess(canonical)

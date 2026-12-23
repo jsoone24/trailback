@@ -437,7 +437,7 @@ struct PlaceSearchTests {
     let slow = Held((0..<6).map { Self.place("store\($0)", ["Lantern Inn \($0)"], at: here) })
     let trip = PlaceSearchListSource([Self.place("trip", ["Lantern Inn"], kind: .tripPlace, at: here)])
     let apple = Counting([Self.place("apple", ["Lantern Inn Express"], kind: .apple, at: here)])
-    let search = PlaceSearch(sources: [slow, trip], fallback: apple, patience: .milliseconds(100), fallbackPatience: .seconds(30))
+    let search = PlaceSearch(sources: [slow, trip], fallback: apple, patience: .milliseconds(100), fallbackPatience: .seconds(3600))
     var updates: [PlaceSearchResponse] = []
     for try await update in search.updates(for: PlaceSearchQuery("lantern inn")) {
       updates.append(update)

@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 private struct FlightEvidenceBundle: Codable {
     let version: Int

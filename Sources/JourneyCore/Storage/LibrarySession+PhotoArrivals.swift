@@ -64,16 +64,16 @@ extension LibrarySession {
     static func arrivalCandidate(_ relative: String, root: URL, library url: URL) throws -> URL? {
         let file = try SafePath.resolve(relative, under: root)
         // A watched parent must never feed library thumbnails back into the catalog.
-        guard file != url, !file.path.hasPrefix(url.path + "/") else { return nil }
+        guard !SafePath.isSameOrInside(file, of: url) else { return nil }
         let parts = relative.split(separator: "/").map(String.init)
         guard !parts.contains(where: { $0.hasPrefix(".") || AppIdentity.isLibraryName($0) }) else { return nil }
         var parent = root
         for part in parts.dropLast() {
             parent.appendPathComponent(part)
             let values = try parent.resourceValues(forKeys: [.isDirectoryKey, .isHiddenKey, .isPackageKey])
-            guard values.isDirectory == true, values.isHidden != true, values.isPackage != true else { return nil }
+            guard values.isDirectory == true, values.isHidden != true, !FolderPackages.isPackage(parent, isDirectory: true, reported: values.isPackage) else { return nil }
         }
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        guard WindowsFileGuard.fileExists(file) else { return nil }
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isHiddenKey])
         guard values.isRegularFile == true, values.isHidden != true else { return nil }
         return file

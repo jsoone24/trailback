@@ -5,11 +5,18 @@ public actor LibrarySession {
     public nonisolated let migrationBackupURL: URL?
     public nonisolated let manifest: LibraryManifest
     let database: Database
+    /// The day records as `journalSnapshot` read them, for that library state: reading every day's revisions took 160 ms
+    /// on a 127-day library, and the itinerary asks on each day switch.
+    var journalSnapshotCache: (stamp: Database.ReadSnapshot, snapshot: JournalSnapshot)?
+    var tripJournalCache: (stamp: Database.ReadSnapshot, tripID: UUID, snapshot: JournalSnapshot)?
     var previewWorkspaceCache: (snapshot: Database.ReadSnapshot, workspace: TripWorkspace)?
     /// One trip's road proposals as `routingSnapshot(tripID:analysisID:)` read them, for that library state.
     var tripRoutingCache: (stamp: Database.ReadSnapshot, tripID: UUID, analysisID: UUID?, snapshot: RoutingSnapshot)?
     /// Photo-location sources already checked against their retained bytes (`verifyTripPhotoGPSSources`).
     var verifiedPhotoEvidence: [UUID: String] = [:]
+    /// A track source (GPX, Google timeline) whose retained bytes were parsed and found to give exactly its stored points, by the
+    /// same record as `verifiedPhotoEvidence` keeps (prefixed `track-`), in this session or an earlier launch.
+    var verifiedTrackSupport: [UUID: String] = [:]
     /// Where those checks are kept between launches (`VerifiedPhotoEvidence`).
     var verifiedEvidenceDirectory: URL? = VerifiedPhotoEvidence.directory
     func useVerifiedEvidenceCache(at directory: URL?) { verifiedEvidenceDirectory = directory }
@@ -28,6 +35,8 @@ public actor LibrarySession {
     let roadGraphs = RoadGraphStore()
     /// How much of the stored road areas the routing steps keep at once (`RoadHolding`).
     var roadHolding = RoadHolding.standard
+    /// Street distances measured while the check behind opening ran, by trip: saved after it (`keepHeldStreetDistances`).
+    var heldStreetDistances: [UUID: RecallStreetDistances] = [:]
     func useRoadHolding(_ holding: RoadHolding) { roadHolding = holding; roadGraphs.hold(holding) }
     /// The photos' visual features as last read from their cache file (`PhotoSamePlace`).
     nonisolated let keptFeatures = SharedPhotoFeatureStore.Kept()
@@ -85,6 +94,8 @@ public actor LibrarySession {
     var routeFirstRun: RouteFirstRun?
     var transitCache: (id: UUID, feed: GTFSFeed)?
     private let libraryAccess: ScopedAccess
+    /// FirstScreen.token: a mark that goes away before the first write that changes what a screen shows (`LibraryContentToken`).
+    public nonisolated let contentToken: LibraryContentToken
 
     private init(url: URL, manifest: LibraryManifest, access: ScopedAccess, database: Database) {
         self.url = url
@@ -92,6 +103,9 @@ public actor LibrarySession {
         self.libraryAccess = access
         self.database = database
         self.migrationBackupURL = database.migrationBackupURL
+        let token = LibraryContentToken(folder: url)
+        contentToken = token
+        database.onContentWrite = { token.contentWillChange() }
     }
 
     public static func create(at url: URL, title: String) throws -> LibrarySession {
@@ -103,7 +117,7 @@ public actor LibrarySession {
         do {
             let manifest = LibraryManifest(title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Travel Archive" : title)
             try FileManager.default.createDirectory(at: url.appendingPathComponent("Thumbnails"), withIntermediateDirectories: false)
-            try JSONEncoder().encode(manifest).write(to: url.appendingPathComponent("Library.json"), options: .atomic)
+            try ReplaceableFile.write(JSONEncoder().encode(manifest), to: url.appendingPathComponent("Library.json"))
             let database = try Database(url: url.appendingPathComponent("Archive.sqlite"), create: true)
             return LibrarySession(url: url, manifest: manifest, access: access, database: database)
         } catch {
@@ -121,9 +135,37 @@ public actor LibrarySession {
     /// the snapshot's reads instead of before them (`Database(checkingBehind:)`). Neither is handed on
     /// before the check found the library intact; otherwise this throws what `open(at:)` throws, whatever
     /// the reads returned or threw meanwhile. A write waits for the check, and none is made on a damaged library.
-    public static func openWithSnapshot(at url: URL) async throws -> (session: LibrarySession, snapshot: LibrarySnapshot) {
+    public static func openWithSnapshot(at url: URL, light: Bool = false) async throws -> (session: LibrarySession, snapshot: LibrarySnapshot) {
         let session = try open(at: url, checkingBehind: true)
-        return (session, try await session.snapshotConfirmingCheck())
+        if light { await session.useLightSnapshots() }
+        let snapshot = try await session.snapshotConfirmingCheck()
+        await session.raiseDeferredFormat()
+        return (session, snapshot)
+    }
+
+    /// `openWithSnapshot(at:)` without waiting for the integrity check: the snapshot is handed on at once and `check` blocks its
+    /// caller until the check has finished (true: intact; nil: none ran). Writes still wait for the check inside the session, and
+    /// the caller closes the library when it says false.
+    /// Called once the check behind a deferred opening found the library intact: writes the format mark opening left out.
+    public func raiseDeferredFormat() {
+        guard database.formatMarkDeferred else { return }
+        try? database.raiseFormatIfAlreadyUsed()
+    }
+
+    /// Snapshots leave out the trips' analyses (`TripSnapshot.analyses`, which no screen reads: each analysis is read where it is
+    /// used). A big library holds many large ones: 5 s of reading on Windows for 85. Off by default; the headless core turns it on.
+    private(set) var lightSnapshots = false
+    public func useLightSnapshots(_ on: Bool = true) { lightSnapshots = on }
+
+    func deferredCheck() -> (@Sendable () -> Bool)? { database.deferredCheckWaiter() }
+    /// Starts the check a held opening (`holdCheck`) is waiting to run: the first screen is up.
+    public func releaseCheck() { database.releaseCheck() }
+
+    public static func openWithSnapshotUnconfirmed(at url: URL, light: Bool = false, holdCheck: Bool = false, deferFolderLooks: Bool = false) async throws -> (session: LibrarySession, snapshot: LibrarySnapshot, check: (@Sendable () -> Bool)?) {
+        let session = try open(at: url, checkingBehind: true, holdCheck: holdCheck)
+        if light { await session.useLightSnapshots() }
+        let check = await session.deferredCheck()
+        return (session, try await session.snapshot(deferFolderLooks: deferFolderLooks), check)
     }
 
     /// `open(at:)` with SQLite's integrity check of the database run on its own connection beside the
@@ -147,13 +189,13 @@ public actor LibrarySession {
     /// `open(at:)` would have thrown if it found the library damaged. Returns at once once it has passed.
     public func confirmIntact() throws { try database.confirmIntact() }
 
-    private static func open(at url: URL, checkingBehind: Bool) throws -> LibrarySession {
+    private static func open(at url: URL, checkingBehind: Bool, holdCheck: Bool = false) throws -> LibrarySession {
         let access = ScopedAccess(url)
         let manifest: LibraryManifest
         do { manifest = try JSONDecoder().decode(LibraryManifest.self, from: Data(contentsOf: url.appendingPathComponent("Library.json"))) }
         catch { throw LibraryError.invalidLibrary(String(localized: "Library.json과 Archive.sqlite가 있는 Trailback 보관함 폴더를 선택하세요. 파일이 손상되었거나 없다면 보관함 백업본을 열어주세요.")) }
         guard manifest.formatVersion == 1 else { throw LibraryError.invalidLibrary(String(localized: "이 앱에서 지원하지 않는 보관함 형식(\(String(describing: manifest.formatVersion)))입니다. 호환되는 Trailback 버전으로 열어주세요.")) }
-        let database = try Database(url: url.appendingPathComponent("Archive.sqlite"), create: false, checkingBehind: checkingBehind)
+        let database = try Database(url: url.appendingPathComponent("Archive.sqlite"), create: false, checkingBehind: checkingBehind, holdCheck: holdCheck)
         return LibrarySession(url: url, manifest: manifest, access: access, database: database)
     }
 
@@ -179,36 +221,114 @@ public actor LibrarySession {
         return TripRoadComparisonReader(session: LibrarySession(url: url, manifest: manifest, access: access, database: db))
     }
 
-    public func snapshot() throws -> LibrarySnapshot {
+    public func snapshot(deferFolderLooks: Bool = false) throws -> LibrarySnapshot {
+        // TRAILBACK_SNAPSHOT_TRACE=1 writes where the time went (ms): photos, folders and their fingerprints, trips, the content index.
+        let tracing = ProcessInfo.processInfo.environment["TRAILBACK_SNAPSHOT_TRACE"] != nil
+        var marks: [(String, Date)] = [("start", Date())]
+        func mark(_ name: String) { if tracing { marks.append((name, Date())) } }
         let photos = try database.photos()
+        mark("photos")
         // The raw/rendered pairs and content duplicates need the photos alone, so they are worked out on a
         // helper thread beside the folder checks and the reads below (width 1: here, first, as before).
         let relationships = ParallelWork.started(width: routingWorkers) { PhotoRelationships(photos: photos) }
         let photosBySource = Dictionary(grouping: photos, by: \.sourceID)
         var statuses: [SourceStatus] = []
         var missing = Set<UUID>()
-        var changed = Set<UUID>()
         let sources = try database.sources()
         // Photos of a folder whose record could not be read cannot be found on disk.
         let readable = Set(sources.map(\.id))
         missing.formUnion(photos.filter { !readable.contains($0.sourceID) }.map(\.id))
+        // Where each folder is is settled here (it may renew a bookmark in the library); looking at every original
+        // on the drive is only file-system calls, so it goes on a helper thread beside the reads below and is joined
+        // before anything uses it. A slow drive no longer holds the library reads, and they no longer hold it.
+        struct FolderLook { let sourceID: UUID; let photos: [PhotoRecord]; let root: URL; let lease: ScopedAccess? }
+        var looks: [FolderLook] = []
         for (source, lease) in zip(sources, try resolveAll(sources)) {
             let root = lease?.url ?? URL(fileURLWithPath: source.originalPath)
             statuses.append(SourceStatus(record: source, resolvedPath: root.path, isAvailable: lease != nil))
             let sourcePhotos = photosBySource[source.id] ?? []
             guard lease != nil else { missing.formUnion(sourcePhotos.map(\.id)); continue }
-            for (photo, current) in zip(sourcePhotos, Self.currentFingerprints(of: sourcePhotos, under: root)) {
-                guard let current else { missing.insert(photo.id); continue }
-                if current != photo.fingerprint { changed.insert(photo.id) }
-            }
-            withExtendedLifetime(lease) {}
+            looks.append(FolderLook(sourceID: source.id, photos: sourcePhotos, root: root, lease: lease))
         }
-        let temporal = try temporalSnapshot(), trips = try tripSnapshot()
+        mark("resolve")
+        let folders = looks
+        let lookAt: @Sendable (FolderLook) -> [FileFingerprint?] = { look in
+            let found = Self.currentFingerprints(of: look.photos, under: look.root)
+            withExtendedLifetime(look.lease) {}
+            return found
+        }
+        // Each folder is looked at on its own, side by side: one listing from the drive each, nothing shared between them. Each is a part
+        // of the answer that can be waited for alone.
+        let calibrating: ParallelWork.Started<[FileFingerprint?]>?
+        let leadIndex: Int?
+        #if os(Windows) && canImport(CVolumeID)
+        // The date conversion is checked against Foundation's on the first files read one at a time (`FastFingerprint`), and every folder
+        // that starts before it is settled does that itself: six folders side by side read 144 files that way instead of 24. The first
+        // folder big enough to be listed goes first; the others begin when it has.
+        leadIndex = folders.firstIndex(where: { $0.photos.count >= 64 })
+        if let lead = leadIndex, FastFingerprint.calibrated() == nil, !FastFingerprint.isOff {
+            calibrating = ParallelWork.started(width: routingWorkers) { lookAt(folders[lead]) }
+        } else { calibrating = nil }
+        #else
+        leadIndex = nil; calibrating = nil
+        #endif
+        let starts: [ParallelWork.Started<[FileFingerprint?]>] = folders.enumerated().map { index, look in
+            if index == leadIndex, let calibrating { return calibrating }
+            return ParallelWork.started(width: routingWorkers) {
+                if let calibrating { _ = calibrating.join() }
+                return lookAt(look)
+            }
+        }
+        let parts: [FolderPart] = zip(folders, starts).map { look, started in
+            FolderPart(sourceID: look.sourceID, answer: Late(later: {
+                var missing = Set<UUID>(), changed = Set<UUID>()
+                for (photo, current) in zip(look.photos, started.join()) {
+                    guard let current else { missing.insert(photo.id); continue }
+                    if current != photo.fingerprint { changed.insert(photo.id) }
+                }
+                return FolderAnswer(missing: missing, changed: changed)
+            }))
+        }
+        let temporal = try temporalSnapshot(), trips = try tripSnapshot(history: !lightSnapshots)
+        mark("temporal+trips")
         let subjects = try PhotoSubject.active(database.entities("photoSubject", as: PhotoSubject.self), photos: photos)
-        let contentIndex = try readPhotoContentIndex(photos: photos, changedPhotoIDs: changed)
-        return LibrarySnapshot(manifest: manifest, photos: photos, sources: statuses, unavailablePhotoIDs: missing, changedPhotoIDs: changed, temporal: temporal, trips: trips, relationships: relationships.join(),
+        mark("subjects")
+        // The folders' answer is folded into the missing/changed sets once it is in. With `deferFolderLooks` (and no written photo
+        // descriptions, whose check needs the changed set at once) it is folded in on the first ask instead, so the reads that follow
+        // this snapshot go on beside the drive.
+        let settle = { @Sendable (missing: Set<UUID>) -> FolderAnswer in
+            var missing = missing, changed = Set<UUID>()
+            for part in parts { let answer = part.answer.value; missing.formUnion(answer.missing); changed.formUnion(answer.changed) }
+            return FolderAnswer(missing: missing, changed: changed)
+        }
+        let readsDescriptions = try deferFolderLooks ? !database.rows("SELECT payload FROM entities WHERE kind=? LIMIT 1", [.text("aiPhotoReview")]).isEmpty : true
+        let folderLooks: FolderLooks, contentIndex: PhotoContentIndex
+        if deferFolderLooks && !readsDescriptions {
+            let started = missing, traced = tracing
+            folderLooks = FolderLooks(later: {
+                let from = Date()
+                let answer = settle(started)
+                if traced { FileHandle.standardError.write(Data("snapshot folder looks: waited \(Int(Date().timeIntervalSince(from) * 1000)) ms when first asked\n".utf8)) }
+                return answer
+            })
+            contentIndex = .empty
+            mark("fingerprints (later)")
+        } else {
+            let answer = settle(missing)
+            folderLooks = FolderLooks(answer)
+            mark("fingerprints")
+            contentIndex = try readPhotoContentIndex(photos: photos, changedPhotoIDs: answer.changed)
+            mark("content index")
+        }
+        let joined: Late<PhotoRelationships> = deferFolderLooks ? Late(later: { relationships.join() }) : Late(relationships.join())
+        mark("relationships")
+        if tracing {
+            let line = zip(marks, marks.dropFirst()).map { "\($1.0) \(Int($1.1.timeIntervalSince($0.1) * 1000))" }.joined(separator: " ")
+            FileHandle.standardError.write(Data("snapshot trace (\(photos.count) photos, ms): \(line)\n".utf8))
+        }
+        return LibrarySnapshot(manifest: manifest, photos: photos, sources: statuses, looks: folderLooks, temporal: temporal, trips: trips, relationships: joined,
             subjectsByPhoto: subjects, photoContentIndex: contentIndex,
-            unreadableRecordCount: database.unreadableRowCount)
+            unreadableRecordCount: database.unreadableRowCount, parts: deferFolderLooks && !readsDescriptions ? parts : [])
     }
 
     /// The light check for coming back to the app: whether each photo folder is connected, and
@@ -247,6 +367,26 @@ public actor LibrarySession {
     /// the answers come back in order and are what looking at one photo at a time gives. The caller
     /// holds the folder's lease until this returns.
     private static func currentFingerprints(of photos: [PhotoRecord], under root: URL) -> [FileFingerprint?] {
+        #if os(Windows) && canImport(CVolumeID)
+        // A folder's photos from one listing of the folder each, once the date conversion has been checked against Foundation's
+        // on the first files (`FastFingerprint`); until then, and for anything the listing does not answer, one at a time.
+        if photos.count >= 64 {
+            var head: [FileFingerprint?] = []
+            if FastFingerprint.calibrated() == nil, !FastFingerprint.isOff {
+                head = photos.prefix(24).map { currentFingerprint(of: $0, under: root) }
+                if ProcessInfo.processInfo.environment["TRAILBACK_SNAPSHOT_TRACE"] != nil {
+                    FileHandle.standardError.write(Data("fingerprints calibration: \(head.count) files read one at a time\n".utf8))
+                }
+            }
+            if let convert = FastFingerprint.calibrated() {
+                let rest = Array(photos.dropFirst(head.count))
+                let byPath = Dictionary(rest.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
+                let tail = BatchFingerprint.fingerprints(of: rest.map(\.relativePath), resolve: { try? SafePath.resolve($0, under: root) },
+                    single: { path in byPath[path].flatMap { currentFingerprint(of: $0, under: root) } }, convert: convert, lister: BatchFingerprint.windowsLister)
+                return head + tail
+            }
+        }
+        #endif
         let oneByOne = { photos.map { currentFingerprint(of: $0, under: root) } }
         let parts = Database.decodingParts(photos.count, perPart: 64)
         guard parts.count > 1 else { return oneByOne() }
@@ -269,7 +409,7 @@ public actor LibrarySession {
     /// The original's fingerprint as it is on disk now, or nil when the file cannot be read.
     private static func currentFingerprint(of photo: PhotoRecord, under root: URL) -> FileFingerprint? {
         guard let original = try? SafePath.resolve(photo.relativePath, under: root),
-              FileManager.default.isReadableFile(atPath: original.path) else { return nil }
+              WindowsFileGuard.isReadableFile(original) else { return nil }
         return try? FileFingerprint.read(original)
     }
 
@@ -285,14 +425,14 @@ public actor LibrarySession {
               let access = try resolve(source) else { throw LibraryError.unavailable(String(localized: "원본 사진")) }
         defer { withExtendedLifetime(access) {} }
         let original = try SafePath.resolve(photo.relativePath, under: access.url)
-        guard FileManager.default.isReadableFile(atPath: original.path) else { throw LibraryError.unavailable(original.path) }
+        guard WindowsFileGuard.isReadableFile(original) else { throw LibraryError.unavailable(original.path) }
         return original
     }
 
     public func backup(to destination: URL) throws {
         let target = destination.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(destination.lastPathComponent).standardizedFileURL
         let base = url.standardizedFileURL.resolvingSymlinksInPath()
-        guard target != base, !target.path.hasPrefix(base.path + "/") else {
+        guard !SafePath.isSameOrInside(target, of: base) else {
             throw LibraryError.invalidLibrary(String(localized: "현재 보관함 폴더 밖에 새 백업 위치를 선택하세요."))
         }
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw LibraryError.invalidLibrary(String(localized: "백업 위치에 이미 파일이나 폴더가 있습니다. 덮어쓰지 않도록 새 이름을 선택하세요.")) }
@@ -336,7 +476,7 @@ public actor LibrarySession {
         return candidate
     }
 
-    nonisolated func thumbnailURL(_ id: UUID) -> URL { url.appendingPathComponent("Thumbnails/\(id.uuidString).jpg") }
+    nonisolated func thumbnailURL(_ id: UUID) -> URL { url.appendingPathComponent("Thumbnails/\(id.uuidString).jpg", isDirectory: false) }
 
     func resolve(_ source: SourceRecord) throws -> ScopedAccess? {
         guard let found = Self.locate(source, libraryURL: url) else { return nil }
@@ -384,12 +524,20 @@ public actor LibrarySession {
             candidates.append(libraryURL.appendingPathComponent(relative).standardizedFileURL)
         }
         candidates.append(URL(fileURLWithPath: source.originalPath))
+        #if canImport(Darwin)
+        let checksVolume = source.volumeID != nil
+        #else
+        // A library made on a Mac: its paths are the Mac's, and its drive ids no other system reads.
+        candidates += ForeignSourcePaths.candidates(for: source.originalPath, home: FileManager.default.homeDirectoryForCurrentUser,
+                                                    roots: ForeignSourcePaths.mountRoots)
+        let checksVolume = false
+        #endif
         for candidate in candidates {
             let access = ScopedAccess(candidate)
             var directory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &directory), directory.boolValue,
                   FileManager.default.isReadableFile(atPath: candidate.path),
-                  source.volumeID == nil || ScopedAccess.volumeID(candidate) == source.volumeID else { continue }
+                  !checksVolume || ScopedAccess.volumeID(candidate) == source.volumeID else { continue }
             return (access, stale ? try? ScopedAccess.bookmark(candidate, readOnly: true) : nil)
         }
         return nil

@@ -1,5 +1,11 @@
-import CryptoKit
+import Crypto
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// Where the bytes of a hosted road pack come from: a folder on this Mac now, a host answering range
@@ -18,7 +24,7 @@ public struct HostedRoadPackFolder: HostedRoadPackSource {
 
     /// The bytes of the range that the file holds: fewer than asked when the file ends first.
     public func read(_ name: String, _ range: Range<Int>) throws -> Data {
-        let descriptor = Darwin.open(folder.appending(path: name).path, O_RDONLY)
+        let descriptor = systemOpen(folder.appending(path: name).path, O_RDONLY)
         guard descriptor >= 0 else {
             switch errno {
             case EPERM, EACCES: throw OfflineRoadStore.Unavailable.permission
@@ -26,13 +32,13 @@ public struct HostedRoadPackFolder: HostedRoadPackSource {
             default: throw OfflineRoadStore.Unavailable.io
             }
         }
-        defer { Darwin.close(descriptor) }
+        defer { systemClose(descriptor) }
         var data = Data(count: range.count)
         var done = 0
         while done < range.count {
             let got = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return 0 }
-                return pread(descriptor, base + done, range.count - done, off_t(range.lowerBound + done))
+                return systemPositionalRead(descriptor, base + done, range.count - done, range.lowerBound + done)
             }
             if got < 0 {
                 if errno == EINTR { continue }
@@ -124,10 +130,9 @@ public struct HostedRoadPack: Sendable {
     /// the pack id the caller trusts (`init(directory:source:expecting:)`).
     public static func open(_ folder: URL, expecting packID: String? = nil) throws -> HostedRoadPack {
         let file = folder.appending(path: directoryName)
-        var info = stat()
-        guard stat(file.path, &info) == 0 else { throw OfflineRoadStore.Unavailable.missing }
+        guard let size = WindowsFileGuard.fileSize(atPath: file.path) else { throw OfflineRoadStore.Unavailable.missing }
         let source = HostedRoadPackFolder(folder)
-        return try HostedRoadPack(directory: source.read(directoryName, 0..<Int(info.st_size)), source: source, expecting: packID)
+        return try HostedRoadPack(directory: source.read(directoryName, 0..<Int(size)), source: source, expecting: packID)
     }
 
     /// A pack from the bytes of its `roads.dir`, its other files read through `source`. The bytes are

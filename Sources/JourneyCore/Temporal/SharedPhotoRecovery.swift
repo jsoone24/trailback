@@ -1,4 +1,6 @@
+#if canImport(Accelerate)
 import Accelerate
+#endif
 import Foundation
 
 /// When and where a photo someone else sent was taken, read from the traveller's own photos.

@@ -11,7 +11,9 @@ public struct CoincidentPhotoWaypoint: Codable, Equatable, Sendable {
 
     static func identify(photos: [PhotoRecord], moments: [TripPhotoMoment], points: [TrackObservation]) throws -> [Self] {
         struct Instant: Hashable { let source: UUID; let time: Date }
-        let catalog = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
+        // Only the photos the points name are looked up.
+        let named = Set(points.compactMap(\.recallPhotoID))
+        let catalog = Dictionary(uniqueKeysWithValues: photos.filter { named.contains($0.id) }.map { ($0.id, $0) })
         let live = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, $0) })
         let instants = Dictionary(grouping: points) { Instant(source: $0.sourceID, time: $0.timestamp) }
         var result = [Self]()

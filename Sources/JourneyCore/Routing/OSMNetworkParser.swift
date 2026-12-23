@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Bounded offline OSM XML reader. It never resolves external entities or fetches map data.
 public enum OSMNetworkParser {
@@ -27,7 +30,7 @@ public enum OSMNetworkParser {
         if !reader.validRoot, !(fast && OSMFastScanner.scan(data, into: reader)) {
             try Task.checkCancellation()
             reader = OSMReader(includeTransportWays: includeTransportWays)
-            let parser = XMLParser(data: data)
+            let parser = XMLInput.parser(data)
             parser.shouldResolveExternalEntities = false
             parser.delegate = reader
             let parsed = parser.parse()

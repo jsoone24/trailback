@@ -161,16 +161,17 @@ enum RecallRegionalRoadSources {
     /// asked for, where its roads are: its extent also holds whole ways that run far out of it. Measured
     /// at points along each leg, about every hundredth of a degree, so that it is read from bounds alone.
     static func distance(_ area: StoredArea, toLine points: [GeoCoordinate]) -> Double {
-        let scale = cos(((points.first?.latitude ?? 0) + (points.last?.latitude ?? 0)) / 2 * .pi / 180)
+        let middle: Double = ((points.first?.latitude ?? 0) + (points.last?.latitude ?? 0)) / 2
+        let scale: Double = cos(middle * .pi / 180)
         struct Bounds { let south, north, west, span: Double }
-        let extent: Bounds = area.asked.map { box in
+        let extent: Bounds = area.asked.map { box -> Bounds in
             Bounds(south: box.south, north: box.north, west: (box.west.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360), span: box.width)
         } ?? Bounds(south: area.extent.south, north: area.extent.north, west: area.extent.west, span: area.extent.longitudeSpan)
         let low = extent.west, high = extent.west + extent.span
         func off(_ latitude: Double, _ longitude: Double) -> Double {
             let dy = max(0, extent.south - latitude, latitude - extent.north)
             let east = (longitude.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
-            let dx = [-360.0, 0, 360].map { shift in max(0, low - (east + shift), (east + shift) - high) }.min() ?? 0
+            let dx: Double = [-360.0, 0, 360].map { (shift: Double) -> Double in max(0, low - (east + shift), (east + shift) - high) }.min() ?? 0
             return (dy * dy + dx * scale * dx * scale).squareRoot()
         }
         var nearest = Double.infinity

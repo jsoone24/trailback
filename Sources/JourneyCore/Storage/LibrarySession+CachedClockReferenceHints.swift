@@ -1,6 +1,4 @@
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 extension LibrarySession {
     /// Reads retained metadata and bounded thumbnail caches only; never resolves a source folder.
@@ -46,22 +44,20 @@ extension LibrarySession {
         let path = thumbnailURL(id)
         guard let values = try? path.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
               values.isRegularFile == true, values.isSymbolicLink != true,
-              let size = values.fileSize, (1...2_097_152).contains(size), let handle = try? FileHandle(forReadingFrom:path) else { return nil }
+              let size = values.fileSize, (1...2_097_152).contains(size), let handle = try? WindowsFileGuard.readingHandle(path) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount:2_097_153), data.count == size else { return nil }
         return data
     }
     func validRetainedPhotoPreview(_ data: Data, decode: Bool) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
-              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier, CGImageSourceGetCount(source) == 1,
-              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+        guard let source = PhotoImageSource(data: data),
+              source.typeIdentifier == ImageTypeID.jpeg, source.count == 1, source.isComplete,
+              let properties = source.properties(),
+              let width = (properties[ImageKey.pixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[ImageKey.pixelHeight] as? NSNumber)?.intValue,
               (1...640).contains(width), (1...640).contains(height) else { return false }
         if decode {
-            guard let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
-                  image.width == width, image.height == height else { return false }
+            guard let image = source.image(), image.width == width, image.height == height else { return false }
         }
         return true
     }

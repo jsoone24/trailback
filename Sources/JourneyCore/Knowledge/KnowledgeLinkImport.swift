@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 public enum KnowledgeImportFormat: String, Codable, Sendable { case urlList, netscapeHTML }
 

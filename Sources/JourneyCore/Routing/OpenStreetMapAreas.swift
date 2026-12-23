@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// The map areas a trip needs from OpenStreetMap, and the query that fetches them.
 ///

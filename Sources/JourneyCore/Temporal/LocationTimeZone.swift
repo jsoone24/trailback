@@ -6,8 +6,11 @@ import Foundation
 public enum LocationTimeZone {
     struct City { let coordinate: GeoCoordinate; let identifier: String }
 
+    /// A copy of `zone.tab` that travels with the app, for a system that has none (Windows). Set before the first lookup.
+    nonisolated(unsafe) public static var bundledTable: String?
+
     static let cities: [City] = {
-        for path in ["/usr/share/zoneinfo/zone.tab", "/var/db/timezone/zoneinfo/zone.tab"] {
+        for path in ["/usr/share/zoneinfo/zone.tab", "/var/db/timezone/zoneinfo/zone.tab"] + [bundledTable].compactMap({ $0 }) {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
             let rows = text.split(separator: "\n").compactMap { line -> City? in
                 guard !line.hasPrefix("#") else { return nil }
@@ -53,7 +56,7 @@ extension LocationTimeZone {
     public static func displayName(_ identifier: String, at date: Date = Date()) -> String {
         guard let zone = TimeZone(identifier: identifier) else { return identifier }
         let offset = offsetText(zone.secondsFromGMT(for: date))
-        let formatter = DateFormatter()
+        let formatter = ZoneFormatter()
         formatter.locale = AppLanguage.locale
         formatter.timeZone = zone
         formatter.dateFormat = "VVV"

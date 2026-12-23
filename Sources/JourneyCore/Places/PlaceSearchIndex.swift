@@ -52,7 +52,7 @@ public struct OfflinePlaceSearchSource: PlaceSearchSource {
     }
 
     /// The view (up to 30 km out) and the trip's six busiest areas of about 25 km, each 12 km around.
-    static func nearbyBoxes(_ context: PlaceSearchContext) -> [E7Box] {
+    public static func nearbyBoxes(_ context: PlaceSearchContext) -> [E7Box] {
         var boxes: [E7Box] = []
         if let centre = context.viewCenter {
             let reach = min(30_000, max(2_000, (context.viewSpanMetres ?? 10_000) * 0.6))

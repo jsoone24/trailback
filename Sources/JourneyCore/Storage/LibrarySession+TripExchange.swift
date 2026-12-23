@@ -1,8 +1,5 @@
-import CoreGraphics
 import CSQLite
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 /// What a received trip file holds, read before anything is taken in.
 public struct TripPackageSummary: Sendable, Equatable {
@@ -36,7 +33,7 @@ extension LibrarySession {
     static let tripPackageFormat = "1"
     /// The library folder the viewing copies of received photos are kept in.
     public nonisolated var receivedPhotosDirectory: URL { url.appendingPathComponent("ReceivedPhotos", isDirectory: true) }
-    nonisolated func receivedPhotoURL(_ id: UUID) -> URL { receivedPhotosDirectory.appendingPathComponent("\(id.uuidString).jpg") }
+    nonisolated func receivedPhotoURL(_ id: UUID) -> URL { receivedPhotosDirectory.appendingPathComponent("\(id.uuidString).jpg", isDirectory: false) }
 
     /// The viewing copy of a received photo, when the library holds one.
     public nonisolated func receivedPhotoData(for id: UUID) -> Data? {
@@ -112,11 +109,7 @@ extension LibrarySession {
             withExtendedLifetime(leases) {}
             try package.close()
             // The save panel already asked before an existing file is replaced.
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: partial)
-            } else {
-                try FileManager.default.moveItem(at: partial, to: destination)
-            }
+            try ReplaceableFile.replace(destination, with: partial)
             let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             return TripExport(records: plan.entityIDs.count, photos: plan.photos.count, photosWithoutOriginal: missing, bytes: size)
         } catch {
@@ -168,7 +161,7 @@ extension LibrarySession {
                 default: return
                 }
                 guard !files.fileExists(atPath: target.path) else { return }
-                try data.write(to: target, options: .atomic)
+                try ReplaceableFile.write(data, to: target)
                 written.append(target)
             }
             try takeTripRecords(from: file, tripID: trip)
@@ -349,14 +342,8 @@ extension LibrarySession {
 
     /// A JPEG of the photo at `viewingLongSide`, turned upright as the stored previews are.
     nonisolated static func viewingCopy(of file: URL) -> Data? {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: viewingLongSide,
-                kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-        return CGImageDestinationFinalize(destination) ? data as Data : nil
+        guard let image = PhotoImageSource(url: file)?.thumbnail(maxPixelSize: viewingLongSide) else { return nil }
+        return PlatformImageEncoding.jpeg(image, quality: 0.8)
     }
 }
 

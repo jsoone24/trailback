@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 extension LibrarySession {
     /// Called within the analysis transaction. Old sources are retained, never overwritten.
@@ -221,6 +221,6 @@ enum VerifiedPhotoEvidence {
     static func record(_ fingerprint: String, sourceID: UUID, in directory: URL?) {
         guard let directory else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? Data(fingerprint.utf8).write(to: file(sourceID, in: directory), options: .atomic)
+        try? ReplaceableFile.write(Data(fingerprint.utf8), to: file(sourceID, in: directory))
     }
 }

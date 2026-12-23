@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "binaries/trailbackd"
+    ],
+    "resources": {
+      "../../Sources/Journey/Resources/TimeZones/": "resources/TimeZones/",
+      "../../Sources/Journey/Resources/Airports/": "resources/Airports/",
+      "../../Sources/Journey/Resources/Localization/en.lproj/": "resources/Localization/en.lproj/",
+      "../../Sources/Journey/Resources/Fonts/PDF/": "resources/Fonts/PDF/",
+      "../../Sources/Journey/Resources/Fonts/OFL.txt": "resources/Fonts/OFL.txt",
+      "../../licenses/": "resources/licenses/",
+      "../../THIRD_PARTY_NOTICES.md": "resources/THIRD_PARTY_NOTICES.md",
+      "../../LICENSE": "resources/LICENSE",
+      "binaries/swift-runtime/": "resources/swift-runtime/",
+      "binaries/onnx/onnxruntime.dll": "onnxruntime.dll",
+      "binaries/Models/": "resources/Models/"
+    }
+  }
+}

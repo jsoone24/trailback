@@ -34,7 +34,7 @@ extension LibrarySession {
         var chosen = Set([0, input.points.count - 1] + currentStages.compactMap { indices[$0.endObservationID] })
         for (index, point) in input.points.enumerated() where chosen.count < 64 && point.origin.isPhotoEvidence { chosen.insert(index) }
         for step in 0..<64 where chosen.count < 64 { chosen.insert(step * (input.points.count - 1) / 63) }
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
+        let formatter = ZoneFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone; formatter.dateFormat = "yyyy-MM-dd HH:mm:ss XXX"
         let choices = chosen.sorted().map { index -> AIRouteLanguageContext.Point in
             let point = input.points[index]

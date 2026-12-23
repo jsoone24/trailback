@@ -1,5 +1,5 @@
 import Foundation
-import CryptoKit
+import Crypto
 
 public enum EvidenceImporter {
     public static func parse(_ data: Data, kind: EvidenceKind, title: String, sourceID: UUID? = nil) throws -> ImportedEvidence {
