@@ -5,8 +5,8 @@
 Trailback copies available map data into the trip library first. If automatic
 downloads are on, it requests missing pieces from [GitHub Releases](https://github.com/jsoone24/trailback/releases)
 in 64 KiB ranges. Each piece is checked against its hash. The requests omit
-photos, coordinates, timestamps, names and notes. The requested files and byte
-ranges can still indicate which area you visited.
+photos, coordinates, timestamps, names and notes, but the requested files and
+byte ranges can still show roughly which area you visited.
 
 ## How much data does a trip use?
 
@@ -21,7 +21,7 @@ search index require separate local data.
 
 ## Cache and retries
 
-Trailback stores chunks under `~/Library/Caches/com.trailback.app/`.
+On a Mac, Trailback stores the pieces under `~/Library/Caches/com.trailback.app/`.
 
 | Data | Folder | Cache limit | If a download fails |
 |---|---|---:|---|
